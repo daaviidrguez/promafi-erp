@@ -1974,7 +1974,7 @@ function renderProductos() {
             <td>
                 ${p.manual
                     ? `<div class="search-box search-box-manual">
-                       <textarea id="manualDesc_${i}" rows="1" onchange="upd(${i},'nombre',this.value)" oninput="onManualDescInput(${i},this.value)" onkeydown="onManualDescKeydown(${i},event)" onfocus="lastSugerenciaRowIndex=${i}" placeholder="Descripción o código (3+ caracteres)..." class="form-control manual-desc-auto" style="font-size:13px;" autocomplete="off" data-row="${i}">${nombreEsc}</textarea>
+                       <textarea id="manualDesc_${i}" rows="1" onchange="upd(${i},'nombre',this.value)" oninput="onManualDescInput(${i},this.value)" onkeydown="onManualDescKeydown(${i},event)" onfocus="lastSugerenciaRowIndex=${i}" placeholder="Buscar producto o escribir descripción..." class="form-control manual-desc-auto" style="font-size:13px;" autocomplete="off" data-row="${i}">${nombreEsc}</textarea>
                        </div>
                        ${p.codigo && p.codigo !== '-' ? `<span class="producto-row-code">${(p.codigo || '').replace(/</g,'&lt;')}</span>` : ''}
                        <input type="hidden" name="productos[${i}][es_producto_manual]" value="1">
@@ -2104,7 +2104,8 @@ function onManualDescInput(rowIndex, value) {
     autoResizeManualDesc(el);
     clearTimeout(timerSugerencia[rowIndex]);
     const q = (value || '').trim();
-    if (q.length < 3) {
+    // Mismo umbral que el buscador superior (productos desde 2; sugerencias efectivas desde 3 en backend)
+    if (q.length < 2) {
         closeSugerenciaFlotante();
         return;
     }
@@ -2147,13 +2148,31 @@ function autoResizeAllManualDescs() {
     document.querySelectorAll('textarea.manual-desc-auto').forEach(autoResizeManualDesc);
 }
 
+function getActiveManualDescInput() {
+    return document.getElementById('manualDesc_' + lastSugerenciaRowIndex);
+}
+
 function repositionSugerenciaFlotante(input) {
     const flotante = document.getElementById('sugerenciaResultsFlotante');
-    if (!flotante || !flotante.classList.contains('show') || !input) return;
-    const rect = input.getBoundingClientRect();
+    if (!flotante || !flotante.classList.contains('show')) return;
+    const el = input || getActiveManualDescInput();
+    if (!el) {
+        closeSugerenciaFlotante();
+        return;
+    }
+    const rect = el.getBoundingClientRect();
+    const viewH = window.innerHeight || document.documentElement.clientHeight;
+    const viewW = window.innerWidth || document.documentElement.clientWidth;
+    // Si el campo ya no está visible, cerrar (evita el “viaje” suelto al hacer scroll)
+    if (rect.bottom < 0 || rect.top > viewH || rect.right < 0 || rect.left > viewW) {
+        closeSugerenciaFlotante();
+        return;
+    }
+    const width = Math.max(rect.width, 420);
+    const left = Math.min(Math.max(8, rect.left), Math.max(8, viewW - width - 8));
     flotante.style.top = (rect.bottom + 6) + 'px';
-    flotante.style.left = rect.left + 'px';
-    flotante.style.width = Math.max(rect.width, 420) + 'px';
+    flotante.style.left = left + 'px';
+    flotante.style.width = width + 'px';
     flotante.style.minWidth = '380px';
 }
 
@@ -2173,59 +2192,131 @@ function onManualDescKeydown(rowIndex, e) {
 let timerManualDescResize = null;
 window.addEventListener('resize', () => {
     clearTimeout(timerManualDescResize);
-    timerManualDescResize = setTimeout(autoResizeAllManualDescs, 120);
+    timerManualDescResize = setTimeout(() => {
+        autoResizeAllManualDescs();
+        repositionSugerenciaFlotante();
+    }, 120);
 });
 
+// capture:true para capturar scroll de window y contenedores internos (tabla, layout, etc.)
+window.addEventListener('scroll', () => repositionSugerenciaFlotante(), true);
+
 let abortSugerencia = null;
+window._busquedaDescTemp = [];
+
 async function buscarSugerencias(rowIndex, q) {
     if (abortSugerencia) abortSugerencia.abort();
     abortSugerencia = new AbortController();
+    lastSugerenciaRowIndex = rowIndex;
     try {
-        const r = await fetch(`{{ route('sugerencias.buscar') }}?q=${encodeURIComponent(q)}`, {
+        // Mismo endpoint mixto del buscador superior: catálogo + sugerencias
+        const r = await fetch(`{{ route('cotizaciones.buscar-productos') }}?q=${encodeURIComponent(q)}`, {
             signal: abortSugerencia.signal,
         });
         const data = await r.json();
+        window._busquedaDescTemp = Array.isArray(data) ? data : [];
         const input = document.getElementById('manualDesc_' + rowIndex);
         const flotante = document.getElementById('sugerenciaResultsFlotante');
         if (!input || !flotante) return;
         closeSugerenciaFlotante();
-        const rect = input.getBoundingClientRect();
-        flotante.style.top = (rect.bottom + 6) + 'px';
-        flotante.style.left = rect.left + 'px';
-        flotante.style.width = Math.max(rect.width, 420) + 'px';
-        flotante.style.minWidth = '380px';
-        if (!data.length) {
-            flotante.innerHTML = '<div class="autocomplete-item"><div class="autocomplete-item-name text-muted">Sin sugerencias</div></div>';
+        if (!window._busquedaDescTemp.length) {
+            flotante.innerHTML = '<div class="autocomplete-item"><div class="autocomplete-item-name text-muted">Sin resultados</div></div>';
         } else {
-            flotante.innerHTML = data.map(s => {
-                const descCompleta = (s.descripcion || '').replace(/</g,'&lt;').replace(/"/g,'&quot;');
-                const label = (s.codigo ? (s.codigo + ' — ') : '') + (s.descripcion || '');
-                const labelEscaped = label.replace(/</g,'&lt;').replace(/"/g,'&quot;');
-                return `<div class="autocomplete-item autocomplete-item-sugerencia" data-id="${s.id}" data-desc="${(s.descripcion||'').replace(/"/g,'&quot;')}" data-unidad="${(s.unidad||'PZA').replace(/"/g,'&quot;')}" data-precio="${s.precio_unitario}" onclick="aplicarSugerencia(${rowIndex}, this)">
-                    <div class="autocomplete-item-name autocomplete-item-desc-full">${labelEscaped}</div>
-                    <div class="autocomplete-item-sub">${(s.unidad||'PZA')} — $${parseFloat(s.precio_unitario).toFixed(2)}</div>
+            const esc = (v) => String(v || '').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+            flotante.innerHTML = window._busquedaDescTemp.map((item, idx) => {
+                let precio = item.precio_venta;
+                let badge = '📦 Producto';
+                let extraClass = '';
+                if (item.tipo === 'sugerencia') {
+                    precio = item.precio_unitario;
+                    badge = '💡 Sugerencia';
+                    extraClass = 'autocomplete-item-sugerencia';
+                }
+                const label = item.codigo ? `${esc(item.codigo)} — ${esc(item.nombre)}` : esc(item.nombre);
+                return `<div class="autocomplete-item ${extraClass}" data-idx="${idx}" onclick="aplicarDesdeDescripcion(${rowIndex}, ${idx})">
+                    <div class="autocomplete-item-name autocomplete-item-desc-full">${label}</div>
+                    <div class="autocomplete-item-sub">${badge} — $${parseFloat(precio || 0).toFixed(2)}${item.unidad ? ' · ' + esc(item.unidad) : ''}</div>
                 </div>`;
             }).join('');
         }
         flotante.classList.add('show');
         flotante.style.display = 'block';
+        repositionSugerenciaFlotante(input);
     } catch (e) {
         if (e && e.name === 'AbortError') return;
         console.error(e);
     }
 }
 
-function aplicarSugerencia(rowIndex, el) {
-    if (!el || !el.dataset) return;
-    const id = el.dataset.id, desc = el.dataset.desc || '', unidad = el.dataset.unidad || 'PZA', precio = parseFloat(el.dataset.precio) || 0;
-    if (!id) return;
-    productos[rowIndex].nombre = desc;
-    productos[rowIndex].unidad = unidad;
-    productos[rowIndex].precio = precio;
-    productos[rowIndex].utilidad = '';
-    productos[rowIndex].sugerencia_id = id;
+function aplicarDesdeDescripcion(rowIndex, idx) {
+    const item = window._busquedaDescTemp && window._busquedaDescTemp[idx];
+    if (!item) return;
+    if (item.tipo === 'sugerencia') {
+        aplicarSugerenciaAFila(rowIndex, item);
+    } else {
+        aplicarProductoAFila(rowIndex, item);
+    }
+}
+
+function aplicarProductoAFila(rowIndex, item) {
+    if (!item || item.id == null) return;
+    if (productos.find((x, i) => i !== rowIndex && x.id === item.id && !x.manual)) {
+        alert('Este producto ya está en la cotización');
+        return;
+    }
+    const p = productos[rowIndex];
+    if (!p) return;
+    p.id = item.id;
+    p.codigo = item.codigo || '';
+    p.nombre = item.nombre || '';
+    p.unidad = item.unidad || 'PZA';
+    p.precio = parseFloat(item.precio_venta) || 0;
+    p.utilidad = '';
+    p.tasa_iva = item.tasa_iva;
+    p.manual = false;
+    p.sugerencia_id = null;
     closeSugerenciaFlotante();
     renderProductos();
+}
+
+function aplicarSugerenciaAFila(rowIndex, item) {
+    if (!item || item.id == null) return;
+    if (productos.find((x, i) => i !== rowIndex && x.sugerencia_id === item.id)) {
+        alert('Esta sugerencia ya está en la cotización');
+        return;
+    }
+    const p = productos[rowIndex];
+    if (!p) return;
+    p.id = null;
+    p.codigo = item.codigo || '-';
+    p.nombre = item.nombre || '';
+    p.unidad = item.unidad || 'PZA';
+    p.precio = parseFloat(item.precio_unitario) || 0;
+    p.utilidad = '';
+    p.tasa_iva = 0.16;
+    p.manual = true;
+    p.sugerencia_id = item.id;
+    closeSugerenciaFlotante();
+    renderProductos();
+}
+
+/** Compat: Enter / handlers antiguos que pasaban el elemento del DOM */
+function aplicarSugerencia(rowIndex, el) {
+    if (!el || !el.dataset) return;
+    if (el.dataset.idx != null && el.dataset.idx !== '') {
+        aplicarDesdeDescripcion(rowIndex, parseInt(el.dataset.idx, 10));
+        return;
+    }
+    const id = el.dataset.id;
+    if (!id) return;
+    aplicarSugerenciaAFila(rowIndex, {
+        id: id,
+        codigo: el.dataset.codigo || '',
+        nombre: el.dataset.desc || '',
+        unidad: el.dataset.unidad || 'PZA',
+        precio_unitario: parseFloat(el.dataset.precio) || 0,
+        tipo: 'sugerencia',
+    });
 }
 
 function quitarProducto(i) {

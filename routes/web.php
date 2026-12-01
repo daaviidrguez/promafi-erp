@@ -123,6 +123,7 @@ Route::middleware(['auth', 'route.permission'])->group(function () {
 
     // Listado y guardar
     Route::get('/cotizaciones', [CotizacionController::class, 'index'])->name('cotizaciones.index');
+    Route::post('/cotizaciones/autosave', [CotizacionController::class, 'autosave'])->name('cotizaciones.autosave');
     Route::post('/cotizaciones', [CotizacionController::class, 'store'])->name('cotizaciones.store');
 
     // Rutas con parámetro {cotizacion}

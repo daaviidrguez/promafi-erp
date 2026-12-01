@@ -32,9 +32,7 @@ $breadcrumbs = [
 
 <form action="{{ route('cotizaciones.store') }}" method="POST" id="cotizacionForm" enctype="multipart/form-data">
 @csrf
-@if($isEdit)
-    <input type="hidden" name="cotizacion_id" value="{{ $cotizacion->id }}">
-@endif
+<input type="hidden" name="cotizacion_id" id="cotizacion_id_field" value="{{ $isEdit ? $cotizacion->id : '' }}">
 <div id="imagenesHiddenContainer" style="display:none;" aria-hidden="true"></div>
 
 <div style="display:flex; flex-direction:column; gap:20px;">
@@ -395,10 +393,13 @@ $breadcrumbs = [
 {{-- Botones --}}
 <div class="card">
     <div class="card-body" style="display:flex; flex-direction:column; align-items:flex-end; gap:8px;">
-        <div id="promafiAutosaveStatus" class="promafi-autosave-status" style="display:none;"></div>
+        <div class="promafi-save-badges">
+            <div id="promafiServerSaveBadge" class="promafi-server-save-badge" data-state="idle" style="display:none;" role="status" aria-live="polite"></div>
+            <div id="promafiAutosaveStatus" class="promafi-autosave-status" style="display:none;"></div>
+        </div>
         <div style="display:flex; gap:12px; justify-content:flex-end; width:100%;">
-            <a href="{{ route('cotizaciones.index') }}" class="btn btn-light">Cancelar</a>
-            <button type="submit" class="btn btn-primary">
+            <a href="{{ route('cotizaciones.index') }}" class="btn btn-light" id="btnCancelarCotizacion">Cancelar</a>
+            <button type="submit" class="btn btn-primary" id="btnGuardarCotizacion">
                 ✓ Guardar Cotización
             </button>
         </div>
@@ -409,6 +410,31 @@ $breadcrumbs = [
 
 @include('partials.form_local_autosave')
 
+<div id="promafiGuardandoOverlay" class="promafi-guardando-overlay" hidden>
+    <div class="promafi-guardando-overlay__panel">
+        <p class="promafi-guardando-overlay__title" id="promafiGuardandoTitle">Guardando cotización…</p>
+        <p class="promafi-guardando-overlay__text" id="promafiGuardandoText">No cierres esta ventana hasta confirmar el guardado.</p>
+    </div>
+</div>
+
+{{-- Modal: fallo al guardar --}}
+<div id="modalGuardarFallido" class="modal">
+    <div class="modal-box" style="max-width: 480px;">
+        <div class="modal-header">
+            <div class="modal-title">No se pudo guardar</div>
+            <button type="button" class="modal-close" onclick="cerrarModalGuardarFallido()">✕</button>
+        </div>
+        <div class="modal-body">
+            <p id="modalGuardarFallidoMsg" style="margin:0; line-height:1.6; color:var(--color-gray-700);">
+                El guardado no se completó. Tus datos siguen en esta pantalla.
+            </p>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-primary" onclick="cerrarModalGuardarFallido()">Seguir editando</button>
+        </div>
+    </div>
+</div>
+
 {{-- Modal: cambios sin guardar --}}
 <div id="modalCambiosSinGuardar" class="modal">
     <div class="modal-box" style="max-width: 480px;">
@@ -418,14 +444,14 @@ $breadcrumbs = [
         </div>
         <div class="modal-body">
             <p style="margin:0; line-height:1.6; color:var(--color-gray-700);">
-                Tienes cambios que aún no se han guardado.
-                ¿Deseas continuar {{ $isEdit ? 'editando' : 'creando' }} la cotización o salir sin guardar?
+                Tienes cambios que aún no se han confirmado en el servidor.
+                ¿Deseas continuar en la cotización o salir sin guardar?
             </p>
         </div>
         <div class="modal-footer">
             <button type="button" class="btn btn-light" onclick="salirSinGuardar()">Salir sin guardar</button>
             <button type="button" class="btn btn-primary" onclick="continuarEditando()">
-                Continuar {{ $isEdit ? 'editando' : 'creando' }}
+                Continuar editando
             </button>
         </div>
     </div>
@@ -711,11 +737,25 @@ const isEditMode = @json($isEdit);
 const MAX_IMAGENES_PARTIDA = 3;
 
 let initialSnapshot = '';
+let serverConfirmedSnapshot = null; // se fija tras captura inicial (editar) o autosave/guardar OK
 let allowNavigation = false;
+let persistInFlight = false;
+let serverAutosaveReady = false;
 let pendingNavUrl = null;
 let pendingImportRows = null;
 let partidaOpcionesIndex = null;
 let partidaTiempoEntregaIndex = null;
+let cotizacionServerId = @json($isEdit ? $cotizacion->id : null);
+let cotizacionServerFolio = @json($folioMostrar);
+let lastServerSavedAt = null;
+let serverAutosaveTimer = null;
+let serverAutosaveInFlight = false;
+let serverAutosavePending = false;
+const SERVER_AUTOSAVE_DEBOUNCE_MS = 90000;
+const AUTOSAVE_URL = @json(route('cotizaciones.autosave'));
+const STORE_URL = @json(route('cotizaciones.store'));
+const CREATE_URL_BASE = @json(route('cotizaciones.create'));
+const USER_ID_AUTOSAVE = @json(auth()->id());
 
 const EXCEL_COLS = ['Origen', 'Descripción', 'Cantidad', 'Unidad', 'Costo', '% Util.', 'Desc%', 'IVA'];
 
@@ -777,11 +817,23 @@ function getFormSnapshot() {
 }
 
 function isFormDirty() {
-    return getFormSnapshot() !== initialSnapshot;
+    const snap = getFormSnapshot();
+    if (serverConfirmedSnapshot != null) {
+        return snap !== serverConfirmedSnapshot;
+    }
+    return snap !== initialSnapshot;
 }
 
 function captureInitialSnapshot() {
     initialSnapshot = getFormSnapshot();
+    if (cotizacionServerId) {
+        serverConfirmedSnapshot = initialSnapshot;
+    }
+}
+
+function markServerConfirmed() {
+    serverConfirmedSnapshot = getFormSnapshot();
+    initialSnapshot = serverConfirmedSnapshot;
 }
 
 function showUnsavedModal() {
@@ -794,24 +846,283 @@ function continuarEditando() {
 }
 
 function salirSinGuardar() {
+    if (persistInFlight) return;
     allowNavigation = true;
     document.getElementById('modalCambiosSinGuardar').classList.remove('show');
+    if (window.cotizacionAutosave) {
+        window.cotizacionAutosave.close();
+    }
     if (pendingNavUrl) {
         window.location.href = pendingNavUrl;
     }
 }
 
+function cerrarModalGuardarFallido() {
+    document.getElementById('modalGuardarFallido').classList.remove('show');
+}
+
+function mostrarModalGuardarFallido(msg) {
+    const el = document.getElementById('modalGuardarFallidoMsg');
+    if (el) {
+        el.textContent = msg || 'El guardado no se completó. Tus datos siguen en esta pantalla y el borrador local se conservó.';
+    }
+    document.getElementById('modalGuardarFallido').classList.add('show');
+}
+
+function csrfToken() {
+    return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+}
+
+function formatHoraBadge(isoOrDate) {
+    try {
+        const d = isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate);
+        if (Number.isNaN(d.getTime())) return '';
+        return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    } catch (_) {
+        return '';
+    }
+}
+
+function setServerSaveBadge(state, text) {
+    const el = document.getElementById('promafiServerSaveBadge');
+    if (!el) return;
+    el.dataset.state = state || 'idle';
+    el.textContent = text || '';
+    el.style.display = text ? '' : 'none';
+}
+
+function setGuardandoOverlay(show, title, text) {
+    const overlay = document.getElementById('promafiGuardandoOverlay');
+    if (!overlay) return;
+    if (title) {
+        const t = document.getElementById('promafiGuardandoTitle');
+        if (t) t.textContent = title;
+    }
+    if (text) {
+        const p = document.getElementById('promafiGuardandoText');
+        if (p) p.textContent = text;
+    }
+    overlay.hidden = !show;
+}
+
+function adoptServerCotizacion(payload) {
+    if (!payload || !payload.id) return;
+    const wasNew = !cotizacionServerId;
+    cotizacionServerId = payload.id;
+    cotizacionServerFolio = payload.folio || cotizacionServerFolio;
+    lastServerSavedAt = payload.saved_at || new Date().toISOString();
+
+    const idField = document.getElementById('cotizacion_id_field');
+    if (idField) idField.value = String(payload.id);
+
+    const editUrl = payload.edit_url || (CREATE_URL_BASE + '?id=' + payload.id);
+    try {
+        const url = new URL(editUrl, window.location.origin);
+        window.history.replaceState({}, '', url.pathname + url.search);
+    } catch (_) {}
+
+    const titleEl = document.querySelector('h1.page-title');
+    if (titleEl) {
+        titleEl.innerHTML = '✏️ Editar Cotización ' + String(cotizacionServerFolio).replace(/</g, '&lt;');
+    }
+    document.title = 'Editar Cotización ' + cotizacionServerFolio;
+
+    if (window.cotizacionAutosave && typeof window.cotizacionAutosave.adoptIdentity === 'function') {
+        window.cotizacionAutosave.adoptIdentity({
+            key: 'promafi:cotizacion-draft:edit:' + USER_ID_AUTOSAVE + ':' + payload.id,
+            modo: 'edit',
+            editUrl: editUrl,
+            folio: cotizacionServerFolio,
+            entityId: payload.id,
+        });
+    }
+
+    if (wasNew && Array.isArray(productos)) {
+        // Mantener imagenesNuevas en memoria; las existentes del servidor aún no aplican.
+    }
+}
+
+function buildAutosavePayload() {
+    const form = document.getElementById('cotizacionForm');
+    const productosPayload = productos.map((p) => {
+        initImagenesPartida(p);
+        const row = {
+            producto_id: p.id || null,
+            descripcion: p.nombre || '',
+            origen: p.origen || '',
+            cantidad: p.cantidad,
+            unidad: p.unidad || 'PZA',
+            precio_unitario: p.precio ?? 0,
+            utilidad: p.utilidad === '' || p.utilidad == null ? null : p.utilidad,
+            descuento_porcentaje: p.descuento ?? 0,
+            tasa_iva: p.tasa_iva,
+            es_producto_manual: !!p.manual,
+            sugerencia_id: p.sugerencia_id || null,
+            codigo: p.codigo || '',
+            tiempo_entrega: (p.tiempo_entrega || '').trim() || null,
+            imagenes_mantener: (p.imagenesExistentes || []).slice(0, 3),
+        };
+        return row;
+    });
+
+    return {
+        _token: csrfToken(),
+        cotizacion_id: cotizacionServerId || null,
+        cliente_id: document.getElementById('cliente_id').value || null,
+        tipo_venta: document.getElementById('tipoVenta').value,
+        dias_credito: document.getElementById('diasCredito').value || 0,
+        forma_pago: form.querySelector('[name="forma_pago"]')?.value || '',
+        tiempo_entrega: (form.querySelector('[name="tiempo_entrega"]')?.value || '').trim(),
+        fecha: form.querySelector('[name="fecha"]')?.value || '',
+        fecha_vencimiento: form.querySelector('[name="fecha_vencimiento"]')?.value || '',
+        condiciones_pago: form.querySelector('[name="condiciones_pago"]')?.value || '',
+        observaciones: (form.querySelector('[name="observaciones"]')?.value || '').trim(),
+        referencia_comercial: form.querySelector('[name="referencia_comercial"]')?.value || '',
+        referencia_url: form.querySelector('[name="referencia_url"]')?.value || '',
+        referencia_url_2: form.querySelector('[name="referencia_url_2"]')?.value || '',
+        referencia_url_3: form.querySelector('[name="referencia_url_3"]')?.value || '',
+        productos: productosPayload,
+    };
+}
+
+function canServerAutosave() {
+    if (!serverAutosaveReady || persistInFlight || serverAutosaveInFlight) return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    if (!document.getElementById('cliente_id')?.value) return false;
+    if (!productos.length) return false;
+    if (productos.some(p => !String(p.nombre || '').trim())) return false;
+    if (!isFormDirty() && cotizacionServerId) return false;
+    return true;
+}
+
+async function runServerAutosave() {
+    if (!canServerAutosave()) return;
+    serverAutosaveInFlight = true;
+    serverAutosavePending = false;
+    setServerSaveBadge('saving', 'Guardando borrador en servidor…');
+
+    try {
+        const payload = buildAutosavePayload();
+        const res = await fetch(AUTOSAVE_URL, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': csrfToken(),
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            credentials: 'same-origin',
+            body: JSON.stringify(payload),
+        });
+
+        if (res.status === 401 || res.status === 419) {
+            setServerSaveBadge('error', 'Sesión expirada — no cierres; recarga tras iniciar sesión');
+            if (window.cotizacionAutosave) window.cotizacionAutosave.flush();
+            return;
+        }
+
+        let data = null;
+        try { data = await res.json(); } catch (_) {}
+
+        if (!res.ok || !data?.ok) {
+            const msg = data?.message
+                || (data?.errors ? Object.values(data.errors).flat().join(' ') : null)
+                || 'No se pudo guardar el borrador en servidor';
+            setServerSaveBadge('error', msg.length > 90 ? 'Error al guardar borrador — reintentará' : msg);
+            if (window.cotizacionAutosave) window.cotizacionAutosave.flush();
+            return;
+        }
+
+        adoptServerCotizacion(data);
+        markServerConfirmed();
+        if (window.cotizacionAutosave) window.cotizacionAutosave.flush();
+        const hora = formatHoraBadge(data.saved_at || new Date());
+        setServerSaveBadge('ok', 'Guardado en servidor · ' + (hora || 'ahora'));
+    } catch (err) {
+        setServerSaveBadge(
+            (typeof navigator !== 'undefined' && !navigator.onLine) ? 'offline' : 'error',
+            (typeof navigator !== 'undefined' && !navigator.onLine)
+                ? 'Sin conexión — borrador solo en este equipo'
+                : 'Error de red al guardar borrador'
+        );
+        if (window.cotizacionAutosave) window.cotizacionAutosave.flush();
+    } finally {
+        serverAutosaveInFlight = false;
+        if (serverAutosavePending) {
+            scheduleServerAutosave();
+        }
+    }
+}
+
+function scheduleServerAutosave() {
+    if (!serverAutosaveReady || persistInFlight) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setServerSaveBadge('offline', 'Sin conexión — borrador solo en este equipo');
+        return;
+    }
+    serverAutosavePending = true;
+    clearTimeout(serverAutosaveTimer);
+    serverAutosaveTimer = setTimeout(function () {
+        runServerAutosave();
+    }, SERVER_AUTOSAVE_DEBOUNCE_MS);
+}
+
+function initServerAutosave() {
+    const form = document.getElementById('cotizacionForm');
+    if (!form) return;
+
+    const kick = () => scheduleServerAutosave();
+    form.addEventListener('input', kick);
+    form.addEventListener('change', kick);
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden' && isFormDirty()) {
+            clearTimeout(serverAutosaveTimer);
+            runServerAutosave();
+        }
+    });
+
+    window.addEventListener('online', () => {
+        setServerSaveBadge('saving', 'Conexión restablecida — sincronizando…');
+        scheduleServerAutosave();
+    });
+    window.addEventListener('offline', () => {
+        setServerSaveBadge('offline', 'Sin conexión — borrador solo en este equipo');
+    });
+
+    if (cotizacionServerId) {
+        setServerSaveBadge('ok', 'Cotización en servidor · ' + String(cotizacionServerFolio || ''));
+    }
+}
+
 function initUnsavedGuard() {
     window.addEventListener('beforeunload', (e) => {
-        if (!allowNavigation && isFormDirty()) {
+        // Éxito ya confirmado: nunca bloquear el redirect al show.
+        if (allowNavigation) return;
+        if (persistInFlight) {
+            e.preventDefault();
+            e.returnValue = '';
+            return;
+        }
+        if (isFormDirty()) {
             e.preventDefault();
             e.returnValue = '';
         }
     });
 
     document.addEventListener('click', (e) => {
-        if (allowNavigation || !isFormDirty()) return;
+        if (allowNavigation) return;
+        if (persistInFlight) {
+            const link = e.target.closest('a[href]');
+            if (link) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+            return;
+        }
+        if (!isFormDirty()) return;
         if (e.target.closest('#modalCambiosSinGuardar')) return;
+        if (e.target.closest('#modalGuardarFallido')) return;
         if (e.target.closest('#modalImportacionPartidas')) return;
         if (e.target.closest('#importExcelInput')) return;
 
@@ -1117,6 +1428,10 @@ document.addEventListener('DOMContentLoaded', () => {
     @endif
 
     captureInitialSnapshot();
+    serverAutosaveReady = true;
+    if (isFormDirty() && document.getElementById('cliente_id')?.value && productos.length) {
+        scheduleServerAutosave();
+    }
 });
 
 function closeDropdown(id) {
@@ -1627,7 +1942,9 @@ function renderProductos() {
                 <div class="empty-state-title">Sin productos</div>
                 <div class="empty-state-text">Usa el buscador para agregar</div>
             </div></td></tr>`;
-        calcTotales(); return;
+        calcTotales();
+        if (typeof scheduleServerAutosave === 'function') scheduleServerAutosave();
+        return;
     }
     tbody.innerHTML = productos.map((p, i) => {
         const origenEsc = (p.origen || '')
@@ -1726,6 +2043,7 @@ function renderProductos() {
     }).join('');
     calcTotales();
     requestAnimationFrame(() => autoResizeAllManualDescs());
+    if (typeof scheduleServerAutosave === 'function') scheduleServerAutosave();
 }
 
 function moverProducto(i, direccion) {
@@ -1943,30 +2261,131 @@ function calcTotales() {
     document.getElementById('rowIsrRetenido').style.display = isr !== 0 ? 'flex' : 'none';
 }
 
-document.getElementById('cotizacionForm').addEventListener('submit', e => {
+document.getElementById('cotizacionForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (persistInFlight) return;
+
     if (!document.getElementById('cliente_id').value) {
-        e.preventDefault();
         alert('⚠️ Selecciona un cliente');
         document.getElementById('buscarCliente').focus();
         return;
     }
     if (!productos.length) {
-        e.preventDefault();
         alert('⚠️ Agrega al menos un producto');
         document.getElementById('buscarProducto').focus();
         return;
     }
-    syncImagenesAlFormulario();
-    if (window.cotizacionAutosave) {
-        window.cotizacionAutosave.close();
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        mostrarModalGuardarFallido('Sin conexión con el servidor. El avance quedó en este equipo; cuando vuelva la red, pulsa Guardar de nuevo.');
+        return;
     }
-    allowNavigation = true;
+
+    syncImagenesAlFormulario();
+    clearTimeout(serverAutosaveTimer);
+    persistInFlight = true;
+    if (window.cotizacionAutosave) window.cotizacionAutosave.pause();
+    const FASE_GUARDANDO_MS = 1500;
+    const FASE_LISTO_MS = 1500;
+    const sleep = (ms) => new Promise(function (resolve) { setTimeout(resolve, ms); });
+    setGuardandoOverlay(true, 'Guardando cotización…', 'No navegues ni crees otra cotización hasta confirmar el guardado.');
+    setServerSaveBadge('saving', 'Guardando…');
+    const btn = document.getElementById('btnGuardarCotizacion');
+    if (btn) btn.disabled = true;
+
+    try {
+        const form = document.getElementById('cotizacionForm');
+        const fd = new FormData(form);
+        if (cotizacionServerId) {
+            fd.set('cotizacion_id', String(cotizacionServerId));
+        }
+
+        const fetchPromise = fetch(STORE_URL, {
+            method: 'POST',
+            headers: {
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': csrfToken(),
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            credentials: 'same-origin',
+            body: fd,
+        });
+        // Fase 1: el texto "Guardando…" se lee completo aunque el servidor responda al instante.
+        const minGuardando = sleep(FASE_GUARDANDO_MS);
+        const res = await fetchPromise;
+        await minGuardando;
+
+        if (res.status === 401 || res.status === 419) {
+            if (window.cotizacionAutosave) {
+                window.cotizacionAutosave.resume();
+                window.cotizacionAutosave.flush();
+            }
+            setServerSaveBadge('error', 'Sesión inválida — no se perdió el borrador local');
+            mostrarModalGuardarFallido('Tu sesión expiró o se cerró en otro dispositivo. Tus datos siguen aquí; vuelve a iniciar sesión y pulsa Guardar.');
+            return;
+        }
+
+        let data = null;
+        try { data = await res.json(); } catch (_) {}
+
+        if (!res.ok || !data?.ok) {
+            const msg = data?.message
+                || (data?.errors ? Object.values(data.errors).flat().join(' ') : null)
+                || ('No se pudo guardar (HTTP ' + res.status + '). Tus datos siguen en pantalla.');
+            if (window.cotizacionAutosave) {
+                window.cotizacionAutosave.resume();
+                window.cotizacionAutosave.flush();
+            }
+            setServerSaveBadge('error', 'No se guardó — corrige e intenta de nuevo');
+            mostrarModalGuardarFallido(msg);
+            return;
+        }
+
+        adoptServerCotizacion(data);
+        markServerConfirmed();
+        if (window.cotizacionAutosave) {
+            window.cotizacionAutosave.close();
+        }
+        // Liberar candados ANTES del redirect (evita alerta nativa del navegador).
+        allowNavigation = true;
+        persistInFlight = false;
+        setServerSaveBadge('ok', 'Guardado · ' + (formatHoraBadge(data.saved_at) || 'ok'));
+        // Fase 2: mensaje de éxito visible antes de abrir el show.
+        setGuardandoOverlay(true, 'Cotización guardada', 'Listo. Abriendo la ficha…');
+        await sleep(FASE_LISTO_MS);
+        setGuardandoOverlay(false);
+        const showUrl = data.show_url || ('/cotizaciones/' + data.id);
+        try {
+            const u = new URL(showUrl, window.location.origin);
+            u.searchParams.set('guardado', data.created ? 'creada' : 'actualizada');
+            window.location.assign(u.pathname + u.search);
+        } catch (_) {
+            window.location.assign(showUrl + (showUrl.indexOf('?') >= 0 ? '&' : '?') + 'guardado=' + (data.created ? 'creada' : 'actualizada'));
+        }
+        setTimeout(function () {
+            if (btn) btn.disabled = false;
+        }, 2500);
+        return;
+    } catch (err) {
+        if (window.cotizacionAutosave) {
+            window.cotizacionAutosave.resume();
+            window.cotizacionAutosave.flush();
+        }
+        setServerSaveBadge('error', 'Error de red — borrador conservado');
+        mostrarModalGuardarFallido('Error de red al guardar. Tus datos siguen en esta pantalla; reintenta cuando haya conexión.');
+    } finally {
+        if (!allowNavigation) {
+            persistInFlight = false;
+            setGuardandoOverlay(false);
+            if (btn) btn.disabled = false;
+        }
+    }
 });
 
 document.body.dataset.conexionBloqueo = '1';
 if (window.PromafiConexion) {
     window.PromafiConexion.enableBloqueo();
 }
+initServerAutosave();
 
 function cotizacionAutosaveTieneContenido(data) {
     if (!data) return false;
@@ -2037,6 +2456,7 @@ function restaurarCotizacionAutosave(data) {
     })) : [];
     renderProductos();
     captureInitialSnapshot();
+    if (typeof scheduleServerAutosave === 'function') scheduleServerAutosave();
 }
 
 window.cotizacionAutosave = window.PromafiFormAutosave.create({
@@ -2052,12 +2472,15 @@ window.cotizacionAutosave = window.PromafiFormAutosave.create({
     skipRestore: @json(old('cliente_id') !== null || $errors->any()),
     serialize() {
         const snap = JSON.parse(getFormSnapshot());
+        const editUrl = cotizacionServerId
+            ? (CREATE_URL_BASE + '?id=' + cotizacionServerId)
+            : '';
         return Object.assign({}, snap, {
             contexto: {
-                tipo: isEditMode ? 'edit' : 'create',
-                cotizacionId: isEditMode ? @json($isEdit ? $cotizacion->id : null) : null,
-                editUrl: @json($isEdit ? route('cotizaciones.create') . '?id=' . $cotizacion->id : ''),
-                folio: @json($folioMostrar),
+                tipo: cotizacionServerId ? 'edit' : 'create',
+                cotizacionId: cotizacionServerId || null,
+                editUrl: editUrl,
+                folio: cotizacionServerFolio || '',
             },
             clienteLabel: document.getElementById('buscarCliente').value || '',
             clienteTipoPersona: clienteTipoPersona,

@@ -31,6 +31,7 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use App\Mail\CotizacionEnviada;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Validation\ValidationException;
 
 class CotizacionController extends Controller
 {
@@ -204,11 +205,13 @@ class CotizacionController extends Controller
     }
 
     /**
-     * Guardar cotización
+     * Reglas de validación compartidas entre store y autosave.
+     *
+     * @return array<string, mixed>
      */
-    public function store(Request $request)
+    private function reglasPersistenciaCotizacion(bool $conArchivosImagen = true): array
     {
-        $validated = $request->validate([
+        $rules = [
             'cliente_id' => 'required|exists:clientes,id',
             'fecha' => 'required|date',
             'fecha_vencimiento' => 'required|date|after_or_equal:fecha',
@@ -222,6 +225,7 @@ class CotizacionController extends Controller
             'referencia_url' => 'nullable|string|max:2048',
             'referencia_url_2' => 'nullable|string|max:2048',
             'referencia_url_3' => 'nullable|string|max:2048',
+            'cotizacion_id' => 'nullable|integer|exists:cotizaciones,id',
             'productos' => 'required|array|min:1',
             'productos.*.producto_id' => 'nullable|exists:productos,id',
             'productos.*.descripcion' => 'required|string',
@@ -238,221 +242,333 @@ class CotizacionController extends Controller
             'productos.*.tiempo_entrega' => 'nullable|string|max:120',
             'productos.*.imagenes_mantener' => 'nullable|array|max:3',
             'productos.*.imagenes_mantener.*' => 'nullable|string|max:500',
-            'productos.*.imagenes' => 'nullable|array|max:3',
-            'productos.*.imagenes.*' => 'nullable|image|mimes:jpeg,jpg,png,gif,webp|max:5120',
-        ], [
+        ];
+
+        if ($conArchivosImagen) {
+            $rules['productos.*.imagenes'] = 'nullable|array|max:3';
+            $rules['productos.*.imagenes.*'] = 'nullable|image|mimes:jpeg,jpg,png,gif,webp|max:5120';
+        }
+
+        return $rules;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function mensajesPersistenciaCotizacion(): array
+    {
+        return [
             'productos.*.imagenes.*.image' => 'Cada archivo debe ser una imagen válida.',
             'productos.*.imagenes.*.max' => 'Cada imagen no debe superar 5 MB.',
-        ]);
+        ];
+    }
 
+    private function assertLimiteImagenesPartidas(Request $request): void
+    {
         foreach ($request->input('productos', []) as $idx => $item) {
             $mantener = count(array_filter((array) ($item['imagenes_mantener'] ?? [])));
             $nuevas = count(array_filter($request->file("productos.{$idx}.imagenes", []) ?: []));
             if ($mantener + $nuevas > 3) {
-                return back()->withInput()->withErrors([
+                throw ValidationException::withMessages([
                     "productos.{$idx}.imagenes" => 'Máximo 3 imágenes por partida.',
                 ]);
             }
         }
+    }
+
+    /**
+     * Persistencia compartida (crear/actualizar borrador editable).
+     *
+     * @param  array<string, mixed>  $validated
+     */
+    private function persistirCotizacion(Request $request, array $validated): Cotizacion
+    {
+        $cliente = Cliente::findOrFail($validated['cliente_id']);
+        $empresa = Empresa::principal();
+        if (! $empresa) {
+            throw new \RuntimeException('Debes configurar los datos de la empresa primero');
+        }
+
+        $subtotalGeneral = 0;
+        $descuentoGeneral = 0;
+        $ivaGeneral = 0;
+
+        foreach ($validated['productos'] as $item) {
+            $item['utilidad'] = CotizacionDetalle::normalizarUtilidad($item['utilidad'] ?? null);
+            $importes = CotizacionDetalle::calcularImportes($item);
+            $subtotalGeneral += $importes['subtotal'];
+            $descuentoGeneral += $importes['descuento_monto'];
+            $ivaGeneral += $importes['iva_monto'];
+        }
+
+        $totalGeneral = ($subtotalGeneral - $descuentoGeneral) + $ivaGeneral;
+
+        $isrRetenido = 0.0;
+        if (IsrResicoHelper::aplicaRetencionIsrPm($empresa, $cliente)) {
+            $isrRetenido = IsrResicoHelper::calcularRetencionIsrPm($subtotalGeneral, $descuentoGeneral);
+        }
+        $totalGeneral -= $isrRetenido;
+
+        $cotizacionId = $request->input('cotizacion_id') ?: ($validated['cotizacion_id'] ?? null);
+        $imagenesAntiguas = [];
+
+        if ($cotizacionId) {
+            $cotizacion = Cotizacion::with('detalles')->findOrFail($cotizacionId);
+            $this->authorizeCotizacion($cotizacion);
+
+            if (! $cotizacion->puedeEditarse()) {
+                throw new \RuntimeException('Esta cotización no puede editarse');
+            }
+
+            foreach ($cotizacion->detalles as $detalleAntiguo) {
+                foreach ($detalleAntiguo->rutasImagenes() as $path) {
+                    $imagenesAntiguas[] = $path;
+                }
+            }
+
+            $cotizacion->detalles()->delete();
+        } else {
+            $cotizacion = new Cotizacion();
+            $cotizacion->folio = Cotizacion::generarFolio();
+            $cotizacion->estado = 'borrador';
+            $cotizacion->usuario_id = auth()->id();
+        }
+
+        $cotizacion->fill([
+            'cliente_id' => $cliente->id,
+            'empresa_id' => $empresa->id,
+            'cliente_nombre' => $cliente->nombre,
+            'cliente_rfc' => $cliente->rfc,
+            'cliente_email' => $cliente->email,
+            'cliente_telefono' => $cliente->telefono,
+            'cliente_calle' => $cliente->calle,
+            'cliente_numero_exterior' => $cliente->numero_exterior,
+            'cliente_numero_interior' => $cliente->numero_interior,
+            'cliente_colonia' => $cliente->colonia,
+            'cliente_municipio' => $cliente->ciudad ?? $cliente->municipio ?? null,
+            'cliente_estado' => $cliente->estado,
+            'cliente_codigo_postal' => $cliente->codigo_postal,
+            'fecha' => $validated['fecha'],
+            'fecha_vencimiento' => $validated['fecha_vencimiento'],
+            'moneda' => 'MXN',
+            'tipo_cambio' => 1,
+            'subtotal' => $subtotalGeneral,
+            'descuento' => $descuentoGeneral,
+            'iva' => $ivaGeneral,
+            'isr_retenido' => $isrRetenido,
+            'total' => $totalGeneral,
+            'tipo_venta' => $validated['tipo_venta'],
+            'dias_credito_aplicados' => $validated['tipo_venta'] === 'credito'
+                ? ($validated['dias_credito'] ?? 0)
+                : 0,
+            'forma_pago' => $validated['forma_pago'] ?? $cliente->forma_pago ?? '03',
+            'tiempo_entrega' => filled($validated['tiempo_entrega'] ?? null)
+                ? trim($validated['tiempo_entrega'])
+                : null,
+            'condiciones_pago' => $validated['condiciones_pago'],
+            'observaciones' => $validated['observaciones'],
+            'referencia_comercial' => $validated['referencia_comercial'] ?? null,
+            'referencia_url' => $validated['referencia_url'] ?? null,
+            'referencia_url_2' => $validated['referencia_url_2'] ?? null,
+            'referencia_url_3' => $validated['referencia_url_3'] ?? null,
+        ]);
+
+        if ($cotizacionId) {
+            $cotizacion->pdf_path = null;
+        }
+
+        $cotizacion->save();
+
+        $imagenesUsadas = [];
+
+        foreach ($validated['productos'] as $index => $item) {
+            $producto = null;
+            if (! empty($item['producto_id'])) {
+                $producto = Producto::find($item['producto_id']);
+            }
+
+            $sugerenciaId = ! empty($item['sugerencia_id']) ? (int) $item['sugerencia_id'] : null;
+            $esManual = $item['es_producto_manual'] ?? false;
+            $unidadDetalle = ! empty($item['unidad']) ? $item['unidad'] : ($producto?->unidad ?? 'PZA');
+            if (strlen($unidadDetalle) > 10) {
+                $unidadDetalle = substr($unidadDetalle, 0, 10);
+            }
+
+            $utilidad = CotizacionDetalle::normalizarUtilidad($item['utilidad'] ?? null);
+            $precioVenta = CotizacionDetalle::precioUnitarioVenta(
+                (float) $item['precio_unitario'],
+                $utilidad
+            );
+
+            if ($esManual && ! $sugerenciaId && ! empty(trim($item['descripcion'] ?? ''))) {
+                $sugerencia = Sugerencia::firstOrCreate(
+                    [
+                        'descripcion' => trim($item['descripcion']),
+                        'unidad' => $unidadDetalle,
+                    ],
+                    [
+                        'codigo' => null,
+                        'precio_unitario' => $precioVenta,
+                    ]
+                );
+                $sugerencia->update(['precio_unitario' => $precioVenta]);
+                $sugerenciaId = $sugerencia->id;
+            }
+
+            $codigoDetalle = $producto?->codigo
+                ?? (! empty($item['codigo']) && trim((string) $item['codigo']) !== '' && trim((string) $item['codigo']) !== '-'
+                    ? trim((string) $item['codigo'])
+                    : '-');
+
+            CotizacionDetalle::create([
+                'cotizacion_id' => $cotizacion->id,
+                'producto_id' => $producto?->id,
+                'sugerencia_id' => $sugerenciaId,
+                'codigo' => $codigoDetalle,
+                'descripcion' => $item['descripcion'],
+                'origen' => isset($item['origen']) ? (trim((string) $item['origen']) ?: null) : null,
+                'es_producto_manual' => $esManual,
+                'cantidad' => $item['cantidad'],
+                'unidad' => $unidadDetalle,
+                'precio_unitario' => $item['precio_unitario'],
+                'utilidad' => $utilidad,
+                'descuento_porcentaje' => $item['descuento_porcentaje'] ?? 0,
+                'tasa_iva' => $item['tasa_iva'] ?? null,
+                'orden' => $index,
+                'imagenes' => $this->procesarImagenesPartida($request, $index, $cotizacion->id, $imagenesUsadas),
+                'tiempo_entrega' => filled($item['tiempo_entrega'] ?? null)
+                    ? trim((string) $item['tiempo_entrega'])
+                    : null,
+            ]);
+
+            if ($sugerenciaId) {
+                Sugerencia::where('id', $sugerenciaId)->update(['precio_unitario' => $precioVenta]);
+            }
+        }
+
+        $this->eliminarImagenesHuerfanas($imagenesAntiguas, $imagenesUsadas);
+
+        return $cotizacion->fresh();
+    }
+
+    /**
+     * @return array{ok:bool,id:int,folio:string,estado:string,edit_url:string,show_url:string,saved_at:string,created:bool}
+     */
+    private function respuestaPersistenciaJson(Cotizacion $cotizacion, bool $created): array
+    {
+        return [
+            'ok' => true,
+            'id' => (int) $cotizacion->id,
+            'folio' => (string) $cotizacion->folio,
+            'estado' => (string) $cotizacion->estado,
+            'edit_url' => route('cotizaciones.create', ['id' => $cotizacion->id]),
+            'show_url' => route('cotizaciones.show', $cotizacion->id),
+            'saved_at' => optional($cotizacion->updated_at)?->toIso8601String() ?? now()->toIso8601String(),
+            'created' => $created,
+        ];
+    }
+
+    /**
+     * Autosave de borrador: crea/actualiza en BD y deja al cliente en modo editar.
+     */
+    public function autosave(Request $request): JsonResponse
+    {
+        $validated = $request->validate(
+            $this->reglasPersistenciaCotizacion(false),
+            $this->mensajesPersistenciaCotizacion()
+        );
+        $this->assertLimiteImagenesPartidas($request);
+
+        $cotizacionIdPrevio = $request->input('cotizacion_id') ?: ($validated['cotizacion_id'] ?? null);
 
         DB::beginTransaction();
         try {
-            $cliente = Cliente::findOrFail($validated['cliente_id']);
-            $empresa = Empresa::principal();
-
-            // Calcular totales
-            $subtotalGeneral = 0;
-            $descuentoGeneral = 0;
-            $ivaGeneral = 0;
-
-            foreach ($validated['productos'] as $item) {
-                $item['utilidad'] = CotizacionDetalle::normalizarUtilidad($item['utilidad'] ?? null);
-                $importes = CotizacionDetalle::calcularImportes($item);
-                $subtotalGeneral += $importes['subtotal'];
-                $descuentoGeneral += $importes['descuento_monto'];
-                $ivaGeneral += $importes['iva_monto'];
-            }
-
-            $totalGeneral = ($subtotalGeneral - $descuentoGeneral) + $ivaGeneral;
-
-            $isrRetenido = 0.0;
-            if (IsrResicoHelper::aplicaRetencionIsrPm($empresa, $cliente)) {
-                $isrRetenido = IsrResicoHelper::calcularRetencionIsrPm($subtotalGeneral, $descuentoGeneral);
-            }
-            $totalGeneral -= $isrRetenido;
-
-            // Crear o actualizar cotización
-            $cotizacionId = $request->input('cotizacion_id');
-            $imagenesAntiguas = [];
-
-            if ($cotizacionId) {
-                $cotizacion = Cotizacion::with('detalles')->findOrFail($cotizacionId);
-
-                if (!$cotizacion->puedeEditarse()) {
-                    throw new \Exception('Esta cotización no puede editarse');
-                }
-
-                foreach ($cotizacion->detalles as $detalleAntiguo) {
-                    foreach ($detalleAntiguo->rutasImagenes() as $path) {
-                        $imagenesAntiguas[] = $path;
-                    }
-                }
-
-                // Eliminar detalle anterior
-                $cotizacion->detalles()->delete();
-            } else {
-                $cotizacion = new Cotizacion();
-                $cotizacion->folio = Cotizacion::generarFolio();
-                $cotizacion->estado = 'borrador';
-                $cotizacion->usuario_id = auth()->id();
-            }
-
-            // Datos de la cotización
-            $cotizacion->fill([
-                'cliente_id' => $cliente->id,
-                'empresa_id' => $empresa->id,
-                
-                // Snapshot del cliente
-                'cliente_nombre' => $cliente->nombre,
-                'cliente_rfc' => $cliente->rfc,
-                'cliente_email' => $cliente->email,
-                'cliente_telefono' => $cliente->telefono,
-                'cliente_calle' => $cliente->calle,
-                'cliente_numero_exterior' => $cliente->numero_exterior,
-                'cliente_numero_interior' => $cliente->numero_interior,
-                'cliente_colonia' => $cliente->colonia,
-                'cliente_municipio' => $cliente->ciudad ?? $cliente->municipio ?? null,
-                'cliente_estado' => $cliente->estado,
-                'cliente_codigo_postal' => $cliente->codigo_postal,
-                
-                // Fechas
-                'fecha' => $validated['fecha'],
-                'fecha_vencimiento' => $validated['fecha_vencimiento'],
-                
-                // Moneda
-                'moneda' => 'MXN',
-                'tipo_cambio' => 1,
-                
-                // Totales
-                'subtotal' => $subtotalGeneral,
-                'descuento' => $descuentoGeneral,
-                'iva' => $ivaGeneral,
-                'isr_retenido' => $isrRetenido,
-                'total' => $totalGeneral,
-                
-                // Condiciones comerciales
-                'tipo_venta' => $validated['tipo_venta'],
-                'dias_credito_aplicados' => $validated['tipo_venta'] === 'credito' 
-                    ? ($validated['dias_credito'] ?? 0) 
-                    : 0,
-                'forma_pago' => $validated['forma_pago'] ?? $cliente->forma_pago ?? '03',
-                'tiempo_entrega' => filled($validated['tiempo_entrega'] ?? null)
-                    ? trim($validated['tiempo_entrega'])
-                    : null,
-                'condiciones_pago' => $validated['condiciones_pago'],
-                'observaciones' => $validated['observaciones'],
-                'referencia_comercial' => $validated['referencia_comercial'] ?? null,
-                'referencia_url' => $validated['referencia_url'] ?? null,
-                'referencia_url_2' => $validated['referencia_url_2'] ?? null,
-                'referencia_url_3' => $validated['referencia_url_3'] ?? null,
-            ]);
-
-            // Al editar, invalidar PDF para que se regenere con los datos actuales
-            if ($cotizacionId) {
-                $cotizacion->pdf_path = null;
-            }
-
-            $cotizacion->save();
-
-            $imagenesUsadas = [];
-
-            // Crear detalles
-            foreach ($validated['productos'] as $index => $item) {
-                $producto = null;
-                if (!empty($item['producto_id'])) {
-                    $producto = Producto::find($item['producto_id']);
-                }
-
-                $sugerenciaId = !empty($item['sugerencia_id']) ? (int) $item['sugerencia_id'] : null;
-                $esManual = $item['es_producto_manual'] ?? false;
-                $unidadDetalle = !empty($item['unidad']) ? $item['unidad'] : ($producto?->unidad ?? 'PZA');
-                if (strlen($unidadDetalle) > 10) {
-                    $unidadDetalle = substr($unidadDetalle, 0, 10);
-                }
-
-                $utilidad = CotizacionDetalle::normalizarUtilidad($item['utilidad'] ?? null);
-                $precioVenta = CotizacionDetalle::precioUnitarioVenta(
-                    (float) $item['precio_unitario'],
-                    $utilidad
-                );
-
-                // Partida manual sin sugerencia: guardar/actualizar en sugerencias para futuras cotizaciones
-                if ($esManual && !$sugerenciaId && !empty(trim($item['descripcion'] ?? ''))) {
-                    $sugerencia = Sugerencia::firstOrCreate(
-                        [
-                            'descripcion' => trim($item['descripcion']),
-                            'unidad' => $unidadDetalle,
-                        ],
-                        [
-                            'codigo' => null,
-                            'precio_unitario' => $precioVenta,
-                        ]
-                    );
-                    $sugerencia->update(['precio_unitario' => $precioVenta]);
-                    $sugerenciaId = $sugerencia->id;
-                }
-
-                $codigoDetalle = $producto?->codigo
-                    ?? (!empty($item['codigo']) && trim((string) $item['codigo']) !== '' && trim((string) $item['codigo']) !== '-'
-                        ? trim((string) $item['codigo'])
-                        : '-');
-
-                CotizacionDetalle::create([
-                    'cotizacion_id' => $cotizacion->id,
-                    'producto_id' => $producto?->id,
-                    'sugerencia_id' => $sugerenciaId,
-                    'codigo' => $codigoDetalle,
-                    'descripcion' => $item['descripcion'],
-                    'origen' => isset($item['origen']) ? (trim((string) $item['origen']) ?: null) : null,
-                    'es_producto_manual' => $esManual,
-                    'cantidad' => $item['cantidad'],
-                    'unidad' => $unidadDetalle,
-                    'precio_unitario' => $item['precio_unitario'],
-                    'utilidad' => $utilidad,
-                    'descuento_porcentaje' => $item['descuento_porcentaje'] ?? 0,
-                    'tasa_iva' => $item['tasa_iva'] ?? null,
-                    'orden' => $index,
-                    'imagenes' => $this->procesarImagenesPartida($request, $index, $cotizacion->id, $imagenesUsadas),
-                    'tiempo_entrega' => filled($item['tiempo_entrega'] ?? null)
-                        ? trim((string) $item['tiempo_entrega'])
-                        : null,
-                ]);
-                // Actualizar precio más reciente en la sugerencia para próximas cotizaciones (precio de venta)
-                if ($sugerenciaId) {
-                    Sugerencia::where('id', $sugerenciaId)->update(['precio_unitario' => $precioVenta]);
-                }
-            }
-
-            $this->eliminarImagenesHuerfanas($imagenesAntiguas, $imagenesUsadas);
-
+            $cotizacion = $this->persistirCotizacion($request, $validated);
             DB::commit();
             $this->olvidarStatsCotizaciones();
 
-            return redirect()->route('cotizaciones.show', $cotizacion->id)
-                ->with('success', $cotizacionId ? 'Cotización actualizada' : 'Cotización creada exitosamente');
-
+            return response()->json(
+                $this->respuestaPersistenciaJson($cotizacion, $cotizacionIdPrevio ? false : true)
+            );
+        } catch (ValidationException $e) {
+            DB::rollBack();
+            throw $e;
         } catch (\Exception $e) {
             DB::rollBack();
+
+            return response()->json([
+                'ok' => false,
+                'message' => 'Error al guardar borrador: '.$e->getMessage(),
+            ], 422);
+        }
+    }
+
+    /**
+     * Guardar cotización (manual). Acepta JSON si el cliente lo pide (fetch).
+     */
+    public function store(Request $request)
+    {
+        $validated = $request->validate(
+            $this->reglasPersistenciaCotizacion(true),
+            $this->mensajesPersistenciaCotizacion()
+        );
+        $this->assertLimiteImagenesPartidas($request);
+
+        $cotizacionIdPrevio = $request->input('cotizacion_id') ?: ($validated['cotizacion_id'] ?? null);
+        $wantsJson = $request->expectsJson() || $request->ajax();
+
+        DB::beginTransaction();
+        try {
+            $cotizacion = $this->persistirCotizacion($request, $validated);
+            DB::commit();
+            $this->olvidarStatsCotizaciones();
+
+            if ($wantsJson) {
+                return response()->json(
+                    $this->respuestaPersistenciaJson($cotizacion, $cotizacionIdPrevio ? false : true)
+                    + ['message' => $cotizacionIdPrevio ? 'Cotización actualizada' : 'Cotización creada exitosamente']
+                );
+            }
+
+            return redirect()->route('cotizaciones.show', $cotizacion->id)
+                ->with('success', $cotizacionIdPrevio ? 'Cotización actualizada' : 'Cotización creada exitosamente');
+        } catch (ValidationException $e) {
+            DB::rollBack();
+            throw $e;
+        } catch (\Exception $e) {
+            DB::rollBack();
+
+            if ($wantsJson) {
+                return response()->json([
+                    'ok' => false,
+                    'message' => 'Error al guardar: '.$e->getMessage(),
+                ], 422);
+            }
+
             return back()->withInput()
-                ->with('error', 'Error al guardar: ' . $e->getMessage());
+                ->with('error', 'Error al guardar: '.$e->getMessage());
         }
     }
 
     /**
      * Ver detalle de cotización
      */
-    public function show($id)
+    public function show(Request $request, $id)
     {
+        // Tras guardar por fetch (JSON) llegamos con ?guardado=… para reutilizar el flash del layout.
+        if ($request->filled('guardado')) {
+            $cotizacionFlash = Cotizacion::query()->findOrFail($id);
+            $this->authorizeCotizacion($cotizacionFlash);
+
+            $msg = $request->query('guardado') === 'creada'
+                ? 'Cotización creada exitosamente'
+                : 'Cotización actualizada';
+
+            return redirect()
+                ->route('cotizaciones.show', $cotizacionFlash->id)
+                ->with('success', $msg);
+        }
+
         $facturaCols = \App\Support\CfdiListadoColumnas::facturaRelacion();
         // Cliente va denormalizado en cotización; producto no hace falta para pintar el detalle.
         $cotizacion = Cotizacion::with([

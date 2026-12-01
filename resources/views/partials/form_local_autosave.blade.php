@@ -228,6 +228,42 @@
                 updateStatusUi();
             };
 
+            /** Pausa el autosave local sin borrar el borrador (p. ej. mientras corre un POST). */
+            inst.pause = function () {
+                inst._omit = true;
+                clearTimeout(inst._timer);
+            };
+
+            /** Reanuda el autosave local tras un fallo o al terminar un POST. */
+            inst.resume = function () {
+                inst._omit = false;
+            };
+
+            /**
+             * Migrar identidad create→edit tras el primer autosave en servidor,
+             * moviendo la clave de localStorage sin perder el borrador.
+             */
+            inst.adoptIdentity = function (opts) {
+                opts = opts || {};
+                const oldKey = inst.key;
+                const newKey = opts.key || oldKey;
+                if (newKey && newKey !== oldKey) {
+                    try {
+                        const raw = oldKey ? localStorage.getItem(oldKey) : null;
+                        if (raw) {
+                            localStorage.setItem(newKey, raw);
+                            localStorage.removeItem(oldKey);
+                        }
+                    } catch (e) {}
+                    inst.key = newKey;
+                }
+                if (opts.modo) inst.modo = opts.modo;
+                if (opts.editUrl != null) inst.editUrl = opts.editUrl;
+                if (opts.folio != null) inst.folio = opts.folio;
+                if (opts.entityId != null) inst.entityId = opts.entityId;
+                writePointer();
+            };
+
             inst.discard = function () {
                 inst.close();
                 inst._closed = false;

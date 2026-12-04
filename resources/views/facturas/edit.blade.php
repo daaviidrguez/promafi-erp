@@ -88,7 +88,7 @@ $clienteFacturaJson = $factura->cliente ? [
                                     <th style="width: 48%;">Descripción</th>
                                     <th class="td-center" style="width: 10%;">Cantidad</th>
                                     <th class="td-right" style="width: 14%;">Precio Unit.</th>
-                                    <th class="td-right" style="width: 12%;">Descuento</th>
+                                    <th class="td-center" style="width: 12%;">Desc%</th>
                                     <th class="td-right" style="width: 13%;">Importe</th>
                                     <th style="width: 5%;"></th>
                                 </tr>
@@ -361,6 +361,33 @@ function fmtValorUnitarioInput(n) {
     return String(Number(v.toFixed(4)));
 }
 
+/** Desc% acotado 0–100 (misma lógica que cotización). */
+function clampDescPct(pct) {
+    const n = parseFloat(pct);
+    if (!Number.isFinite(n) || n < 0) return 0;
+    return Math.min(100, n);
+}
+
+function descuentoMontoDesdePct(cantidad, precio, pct) {
+    const bruto = (parseFloat(cantidad) || 0) * (parseFloat(precio) || 0);
+    return Math.round(bruto * (clampDescPct(pct) / 100) * 100) / 100;
+}
+
+/** Recupera % desde monto guardado en BD/CFDI (p. ej. al editar o autosave antiguo). */
+function descuentoPctDesdeMonto(cantidad, precio, monto) {
+    const bruto = (parseFloat(cantidad) || 0) * (parseFloat(precio) || 0);
+    if (bruto <= 0) return 0;
+    return clampDescPct(((parseFloat(monto) || 0) / bruto) * 100);
+}
+
+function resolverDescPctInicial(datos, cant, precio) {
+    if (!datos) return 0;
+    if (datos.descuento_porcentaje != null && datos.descuento_porcentaje !== '') {
+        return clampDescPct(datos.descuento_porcentaje);
+    }
+    return descuentoPctDesdeMonto(cant, precio, datos.descuento ?? 0);
+}
+
 function agregarProducto(datos = null) {
     document.getElementById('emptyProductos').style.display = 'none';
     const i = productoIndex++;
@@ -371,7 +398,8 @@ function agregarProducto(datos = null) {
     const precio = datos != null && datos.valor_unitario !== undefined && datos.valor_unitario !== null && datos.valor_unitario !== ''
         ? fmtValorUnitarioInput(datos.valor_unitario)
         : '';
-    const descuento = (parseFloat(datos ? (datos.descuento ?? 0) : 0) || 0).toFixed(2);
+    const descPct = resolverDescPctInicial(datos, cant, precio).toFixed(2);
+    const descMonto = descuentoMontoDesdePct(cant, precio, descPct).toFixed(2);
     const tasaIva = datos ? (datos.tasa_iva ?? 0) : 0;
 
     let buscarValor = '';
@@ -409,11 +437,11 @@ function agregarProducto(datos = null) {
                    class="form-control" style="text-align: right; width: 110px;"
                    value="${precio}" min="0" step="0.0001" onchange="calcularTotales()" required>
         </td>
-        <td class="td-right">
-            <input type="number" name="productos[${i}][descuento]"
-                   class="form-control" style="text-align: right; width: 80px;"
-                   value="${descuento}" min="0" step="0.01" onchange="calcularTotales()"
-                   title="Descuento en pesos (ej. 45.50)">
+        <td class="td-center">
+            <input type="number" class="form-control input-descuento-pct" style="text-align: center; width: 80px;"
+                   value="${descPct}" min="0" max="100" step="0.01" onchange="calcularTotales()"
+                   title="Descuento % (ej. 4.50)">
+            <input type="hidden" name="productos[${i}][descuento]" class="input-descuento-monto" value="${descMonto}">
         </td>
         <td class="td-right text-mono fw-600" id="importe-${i}">$0.00</td>
         <td class="td-center">
@@ -527,7 +555,14 @@ function calcularTotales() {
     document.querySelectorAll('#productosContainer tr').forEach((tr) => {
         const cantidad = parseFloat(tr.querySelector('[name*="[cantidad]"]')?.value) || 0;
         const precio = parseFloat(tr.querySelector('[name*="[valor_unitario]"]')?.value) || 0;
-        const desc = parseFloat(tr.querySelector('[name*="[descuento]"]')?.value) || 0;
+        const pctInput = tr.querySelector('.input-descuento-pct');
+        const pct = clampDescPct(pctInput?.value);
+        if (pctInput && document.activeElement !== pctInput) {
+            pctInput.value = pct.toFixed(2);
+        }
+        const desc = descuentoMontoDesdePct(cantidad, precio, pct);
+        const hiddenDesc = tr.querySelector('.input-descuento-monto');
+        if (hiddenDesc) hiddenDesc.value = desc.toFixed(2);
         const importe = cantidad * precio;
         subtotal += importe;
         descuento += desc;
@@ -575,6 +610,7 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 
 document.getElementById('formFactura').addEventListener('submit', function(e) {
+    calcularTotales();
     if (!document.getElementById('cliente_id').value) {
         e.preventDefault();
         alert('⚠️ Selecciona un cliente antes de continuar.');
@@ -599,12 +635,16 @@ function serializarFacturaAutosave() {
     const form = document.getElementById('formFactura');
     const productos = [];
     document.querySelectorAll('#productosContainer tr').forEach(function (tr) {
+        const cantidad = parseFloat(tr.querySelector('[name*="[cantidad]"]')?.value) || 0;
+        const valorUnitario = parseFloat(tr.querySelector('[name*="[valor_unitario]"]')?.value) || 0;
+        const descuentoPorcentaje = clampDescPct(tr.querySelector('.input-descuento-pct')?.value);
         productos.push({
             producto_id: tr.querySelector('.input-producto-id')?.value || '',
             descripcion: tr.querySelector('[name*="[descripcion]"]')?.value || '',
-            cantidad: parseFloat(tr.querySelector('[name*="[cantidad]"]')?.value) || 0,
-            valor_unitario: parseFloat(tr.querySelector('[name*="[valor_unitario]"]')?.value) || 0,
-            descuento: parseFloat(tr.querySelector('[name*="[descuento]"]')?.value) || 0,
+            cantidad: cantidad,
+            valor_unitario: valorUnitario,
+            descuento_porcentaje: descuentoPorcentaje,
+            descuento: descuentoMontoDesdePct(cantidad, valorUnitario, descuentoPorcentaje),
             tasa_iva: parseFloat(tr.querySelector('.input-tasa-iva')?.value || 0) || 0,
         });
     });
@@ -686,6 +726,7 @@ function restaurarFacturaAutosave(data) {
             nombre: p.descripcion,
             cantidad: p.cantidad,
             valor_unitario: p.valor_unitario,
+            descuento_porcentaje: p.descuento_porcentaje,
             descuento: p.descuento,
             tasa_iva: p.tasa_iva,
         });

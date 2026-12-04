@@ -406,7 +406,7 @@ function agregarProducto(datos = null) {
     const precio = datos != null && datos.valor_unitario !== undefined && datos.valor_unitario !== null && datos.valor_unitario !== ''
         ? fmtValorUnitarioInput(datos.valor_unitario)
         : '';
-    const descuento = datos ? (datos.descuento ?? 0) : 0;
+    const descuento = (parseFloat(datos ? (datos.descuento ?? 0) : 0) || 0).toFixed(2);
     const tasaIva = datos ? (datos.tasa_iva ?? 0) : 0;
 
     let buscarValor = '';
@@ -447,7 +447,8 @@ function agregarProducto(datos = null) {
         <td class="td-right">
             <input type="number" name="productos[${i}][descuento]"
                    class="form-control" style="text-align: right; width: 80px;"
-                   value="${descuento}" min="0" step="0.01" onchange="calcularTotales()">
+                   value="${descuento}" min="0" step="0.01" onchange="calcularTotales()"
+                   title="Descuento en pesos (ej. 45.50)">
         </td>
         <td class="td-right text-mono fw-600" id="importe-${i}">$0.00</td>
         <td class="td-center">

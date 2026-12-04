@@ -84,14 +84,25 @@ class ListadoIndex
             return $query;
         }
 
-        return $query->where(function ($q) use ($term) {
-            $q->where('folio', 'like', $term.'%')
-                ->orWhere('cliente_nombre', 'like', $term.'%')
-                ->orWhere('cliente_rfc', 'like', $term.'%');
+        $escaped = addcslashes($term, '%_\\');
+        $digits = preg_replace('/\D+/', '', $term) ?? '';
+        $isNumericSearch = $digits !== '' && $digits === $term;
+
+        return $query->where(function ($q) use ($term, $escaped, $isNumericSearch, $digits) {
+            // Camino rápido: búsquedas por prefijo (aprovechan mejor índices).
+            $q->where('folio', 'like', $escaped.'%')
+                ->orWhere('cliente_nombre', 'like', $escaped.'%')
+                ->orWhere('cliente_rfc', 'like', $escaped.'%');
 
             if (strlen($term) >= 3) {
-                $q->orWhere('cliente_nombre', 'like', '%'.$term.'%')
-                    ->orWhere('cliente_rfc', 'like', '%'.$term.'%');
+                $q->orWhere('cliente_nombre', 'like', '%'.$escaped.'%')
+                    ->orWhere('cliente_rfc', 'like', '%'.$escaped.'%');
+            }
+
+            if ($isNumericSearch && strlen($digits) >= 3) {
+                // Soporte a búsqueda por numeración de folio (ej. "0474" o "474").
+                // Se limita a términos numéricos para no degradar el resto de búsquedas.
+                $q->orWhereRaw("CAST(SUBSTRING_INDEX(folio, '-', -1) AS UNSIGNED) = ?", [(int) $digits]);
             }
         });
     }

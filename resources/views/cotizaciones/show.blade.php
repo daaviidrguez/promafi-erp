@@ -254,7 +254,7 @@ $breadcrumbs = [
                             <td class="td-center">
                                 @if($d->descuento_porcentaje > 0)
                                     <span style="color: var(--color-danger); font-weight: 700;">
-                                        {{ number_format($d->descuento_porcentaje, 1) }}%
+                                        {{ number_format($d->descuento_porcentaje, 2) }}%
                                     </span>
                                 @else
                                     <span class="text-muted">—</span>

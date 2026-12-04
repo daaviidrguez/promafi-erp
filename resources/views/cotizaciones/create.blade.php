@@ -2004,8 +2004,8 @@ function renderProductos() {
                        class="form-control form-control-numeric" style="text-align:center; width:100%;" title="Margen % (ej. 30.28, no 0.30)">
             </td>
             <td class="td-center">
-                <input type="number" name="productos[${i}][descuento_porcentaje]" value="${p.descuento}" min="0" max="100"
-                       onchange="upd(${i},'descuento',+this.value)" class="form-control form-control-numeric" style="text-align:center; width:100%;">
+                <input type="number" name="productos[${i}][descuento_porcentaje]" value="${(parseFloat(p.descuento)||0).toFixed(2)}" min="0" max="100" step="0.01"
+                       onchange="upd(${i},'descuento',+this.value)" class="form-control form-control-numeric" style="text-align:center; width:100%;" title="Descuento % (ej. 4.50)">
             </td>
             <td class="td-center">
                 ${p.manual

@@ -29,11 +29,12 @@ class GlobalSearchController extends Controller
             // Productos (quien puede ver productos)
             if ($user->can('productos.ver')) {
                 $data['productos'] = Producto::buscar($query)
+                    ->orderByDesc('activo')
                     ->orderBy('nombre')
                     ->limit(6)
-                    ->get()
+                    ->get(['id', 'codigo', 'nombre', 'activo'])
                     ->map(fn ($p) => [
-                        'label'  => ($p->codigo ? $p->codigo . ' - ' : '') . $p->nombre,
+                        'label'  => ($p->codigo ? $p->codigo . ' - ' : '') . $p->nombre . ($p->activo ? '' : ' (Inhabilitado)'),
                         'url'    => route('productos.show', $p->id),
                         'tipo'   => 'producto',
                     ]);

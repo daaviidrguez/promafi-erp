@@ -5,6 +5,8 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 
 class Producto extends Model
@@ -383,6 +385,108 @@ class Producto extends Model
     public function scopeActivos($query)
     {
         return $query->where('activo', true);
+    }
+
+    /**
+     * Scope para productos inhabilitados (conservados por trazabilidad).
+     */
+    public function scopeInactivos($query)
+    {
+        return $query->where('activo', false);
+    }
+
+    /**
+     * Puede usarse en operaciones nuevas (cotización, entrada, salida, factura, etc.).
+     */
+    public function puedeUsarseEnOperaciones(): bool
+    {
+        return (bool) $this->activo;
+    }
+
+    /**
+     * Mensaje estándar al intentar operar con un producto inhabilitado.
+     */
+    public function mensajeNoOperable(): string
+    {
+        return 'El producto "'.$this->codigo.'" está inhabilitado. No puede usarse en cotizaciones, entradas, salidas ni facturación. Reactívelo desde el catálogo si debe operarse de nuevo.';
+    }
+
+    /**
+     * True si no tiene vínculos transaccionales/auditoría y puede borrarse físicamente.
+     */
+    public function puedeEliminarse(): bool
+    {
+        return ! $this->tieneRelacionesParaAuditoria();
+    }
+
+    /**
+     * ¿Existe historial o relaciones que exigen conservar el maestro?
+     */
+    public function tieneRelacionesParaAuditoria(): bool
+    {
+        $productoId = (int) $this->id;
+        if ($productoId < 1) {
+            return false;
+        }
+
+        if (DB::table('inventario_movimientos')->where('producto_id', $productoId)->exists()) {
+            return true;
+        }
+        if (DB::table('facturas_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) {
+            return true;
+        }
+        if (DB::table('notas_credito_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) {
+            return true;
+        }
+        if (DB::table('devolucion_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) {
+            return true;
+        }
+        if (DB::table('facturas_compra_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) {
+            return true;
+        }
+        if (DB::table('ordenes_compra_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) {
+            return true;
+        }
+        if (DB::table('cotizaciones_compra_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) {
+            return true;
+        }
+        if (DB::table('cotizaciones_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) {
+            return true;
+        }
+        if (Schema::hasTable('remisiones_detalle')
+            && DB::table('remisiones_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) {
+            return true;
+        }
+        if (DB::table('remisiones')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) {
+            return true;
+        }
+        if (DB::table('listas_precios_detalle')->where('producto_id', $productoId)->exists()) {
+            return true;
+        }
+        if (DB::table('producto_proveedores')->where('producto_id', $productoId)->exists()) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Inhabilita el producto: conserva historial y lo saca de operaciones nuevas.
+     */
+    public function inhabilitar(): void
+    {
+        $this->activo = false;
+        $this->catalogo_online_visible = false;
+        $this->save();
+    }
+
+    /**
+     * Reactiva el producto para operaciones nuevas.
+     */
+    public function reactivar(): void
+    {
+        $this->activo = true;
+        $this->save();
     }
 
     /**

@@ -311,6 +311,7 @@ class CotizacionController extends Controller
 
         $cotizacionId = $request->input('cotizacion_id') ?: ($validated['cotizacion_id'] ?? null);
         $imagenesAntiguas = [];
+        $productoIdsPrevios = [];
 
         if ($cotizacionId) {
             $cotizacion = Cotizacion::with('detalles')->findOrFail($cotizacionId);
@@ -319,6 +320,12 @@ class CotizacionController extends Controller
             if (! $cotizacion->puedeEditarse()) {
                 throw new \RuntimeException('Esta cotización no puede editarse');
             }
+
+            $productoIdsPrevios = $cotizacion->detalles
+                ->pluck('producto_id')
+                ->filter()
+                ->map(fn ($id) => (int) $id)
+                ->all();
 
             foreach ($cotizacion->detalles as $detalleAntiguo) {
                 foreach ($detalleAntiguo->rutasImagenes() as $path) {
@@ -385,6 +392,12 @@ class CotizacionController extends Controller
             $producto = null;
             if (! empty($item['producto_id'])) {
                 $producto = Producto::find($item['producto_id']);
+                if ($producto
+                    && ! $producto->puedeUsarseEnOperaciones()
+                    && ! in_array((int) $producto->id, $productoIdsPrevios, true)
+                ) {
+                    throw new \RuntimeException($producto->mensajeNoOperable());
+                }
             }
 
             $sugerenciaId = ! empty($item['sugerencia_id']) ? (int) $item['sugerencia_id'] : null;

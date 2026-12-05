@@ -276,6 +276,7 @@ $breadcrumbs = [
                         </div>
                     </div>
                     <div class="form-group">
+                        <input type="hidden" name="controla_inventario" value="0">
                         <label class="form-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                             <input type="checkbox" name="controla_inventario" value="1"
                                    {{ old('controla_inventario', $producto->controla_inventario) ? 'checked' : '' }}
@@ -285,12 +286,14 @@ $breadcrumbs = [
                         <span class="form-hint">Desactivar para servicios o consumibles</span>
                     </div>
                     <div class="form-group">
+                        <input type="hidden" name="activo" value="0">
                         <label class="form-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                             <input type="checkbox" name="activo" value="1"
                                    {{ old('activo', $producto->activo) ? 'checked' : '' }}
                                    style="width: 16px; height: 16px;">
-                            Producto Activo
+                            Producto activo
                         </label>
+                        <span class="form-hint">Si lo desactiva (inhabilita), conserva el historial y deja de aparecer en cotizaciones, entradas, salidas, facturación y catálogo online.</span>
                     </div>
                 </div>
             </div>

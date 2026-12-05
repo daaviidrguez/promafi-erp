@@ -72,7 +72,8 @@ class InventarioController extends Controller
             return response()->json([]);
         }
 
-        $productos = Producto::where('controla_inventario', true)
+        $productos = Producto::activos()
+            ->where('controla_inventario', true)
             ->where(function ($q) use ($search) {
                 $q->where('nombre', 'like', "%{$search}%")
                     ->orWhere('codigo', 'like', "%{$search}%");
@@ -144,6 +145,9 @@ class InventarioController extends Controller
         ]);
 
         $producto = Producto::findOrFail($validated['producto_id']);
+        if (! $producto->puedeUsarseEnOperaciones()) {
+            return back()->withInput()->with('error', $producto->mensajeNoOperable());
+        }
         if (!$producto->controla_inventario) {
             return back()->with('error', 'El producto no controla inventario');
         }

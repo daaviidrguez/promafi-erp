@@ -14,8 +14,6 @@ use App\Models\Proveedor;
 use App\Services\ProductoImportService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Maatwebsite\Excel\Facades\Excel;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -85,7 +83,9 @@ class ProductoController extends Controller
         $fPrecioMin = $request->get('f_precio_min');
         $fPrecioMax = $request->get('f_precio_max');
         $fStock = $request->get('f_stock', ''); // '' | na | inventario | bajo
-        $fActivo = $request->get('f_activo', ''); // '' | 1 | 0
+        // Por defecto: solo activos (catálogo operativo). "Todos" / "Solo inactivos" vía filtro.
+        $fActivoExplicit = $request->has('f_activo');
+        $fActivo = $fActivoExplicit ? (string) $request->get('f_activo', '') : '1'; // '' | 1 | 0
 
         $query = Producto::query();
 
@@ -156,7 +156,8 @@ class ProductoController extends Controller
 
         $hayFiltrosColumna = $fCodigo !== '' || $fNombre !== '' || ($fCategoriaCol !== '' && $fCategoriaCol !== null)
             || ($fPrecioMin !== '' && $fPrecioMin !== null) || ($fPrecioMax !== '' && $fPrecioMax !== null)
-            || ($fStock !== '' && $fStock !== null) || ($fActivo === '1' || $fActivo === '0');
+            || ($fStock !== '' && $fStock !== null)
+            || ($fActivoExplicit && ($fActivo === '' || $fActivo === '0'));
         $hayFiltros = $search || $categoria_id || $hayFiltrosColumna;
         $hayCatalogo = Cache::remember('productos:catalogo_existe', 120, fn () => Producto::query()->exists());
         $mostrarTablaFiltros = $productos->isNotEmpty() || $hayFiltros || $hayCatalogo;
@@ -345,6 +346,7 @@ class ProductoController extends Controller
         $psiCandidateCode = $psiNextNum > 0 ? ('PSI-' . $psiNextNum) : null;
         $codigoGuardado = (string) $validated['codigo'];
 
+        $validated['controla_inventario'] = $request->boolean('controla_inventario');
         $validated['activo'] = true;
         $validated['tipo_impuesto'] = $validated['tipo_impuesto'] ?? '002';
         $validated['aplica_iva'] = ($validated['tipo_factor'] ?? 'Tasa') !== 'Exento';
@@ -374,8 +376,31 @@ class ProductoController extends Controller
         ]);
         $catalogo = ClaveProdServicio::where('clave', $producto->clave_sat)->first();
         $claveSatEtiqueta = $catalogo ? $catalogo->etiqueta : $producto->clave_sat;
+        $puedeEliminarse = $producto->puedeEliminarse();
 
-        return view('productos.show', compact('producto', 'claveSatEtiqueta'));
+        return view('productos.show', compact('producto', 'claveSatEtiqueta', 'puedeEliminarse'));
+    }
+
+    /**
+     * Inhabilita o reactiva el producto (política ERP: no borrar si hay historial).
+     */
+    public function actualizarEstado(Request $request, Producto $producto)
+    {
+        abort_unless(auth()->user()?->can('productos.editar') || auth()->user()?->isAdmin(), 403);
+
+        $request->validate([
+            'activo' => 'required|boolean',
+        ]);
+
+        if ($request->boolean('activo')) {
+            $producto->reactivar();
+
+            return back()->with('success', 'Producto reactivado. Ya puede usarse en cotizaciones, entradas, salidas y facturación.');
+        }
+
+        $producto->inhabilitar();
+
+        return back()->with('success', 'Producto inhabilitado. Conserva su historial y ya no aparecerá en operaciones nuevas (cotización, inventario, facturación, catálogo online, etc.).');
     }
 
     /**
@@ -492,12 +517,22 @@ class ProductoController extends Controller
             'imagenes.*.max' => 'Cada imagen no debe superar 5 MB.',
         ]);
 
+        $validated['controla_inventario'] = $request->boolean('controla_inventario');
+        $validated['activo'] = $request->boolean('activo');
         $validated['tipo_impuesto'] = $validated['tipo_impuesto'] ?? '002';
         $validated['aplica_iva'] = ($validated['tipo_factor'] ?? 'Tasa') !== 'Exento';
         unset($validated['stock']); // Stock solo se modifica desde Inventario
         // Precio/costo se editan desde el modal de Costos y Precios en el show
         unset($validated['precio_venta'], $validated['costo'], $validated['costo_promedio']);
+
+        $estabaActivo = (bool) $producto->activo;
         $producto->update($validated);
+
+        // Al inhabilitar desde edición, también se oculta del catálogo online.
+        if ($estabaActivo && ! $producto->activo) {
+            $producto->catalogo_online_visible = false;
+            $producto->save();
+        }
 
         $redirectImagenes = $this->procesarImagenesEnActualizacion($request, $producto);
         if ($redirectImagenes instanceof \Illuminate\Http\RedirectResponse) {
@@ -510,8 +545,15 @@ class ProductoController extends Controller
 
     public function destroy(Producto $producto)
     {
-        if ($this->productoTieneRelacionesParaAuditoria($producto->id)) {
-            return back()->with('error', 'No se puede eliminar el producto porque tiene movimientos o relaciones (ventas/facturas/compras/inventario). Por trazabilidad y auditoría debe conservarse.');
+        abort_unless(auth()->user()?->can('productos.eliminar') || auth()->user()?->isAdmin(), 403);
+
+        if (! $producto->puedeEliminarse()) {
+            $mensaje = 'No se puede eliminar el producto porque tiene movimientos o relaciones (ventas/facturas/compras/inventario). Por trazabilidad y auditoría debe conservarse.';
+            if ($producto->activo) {
+                $mensaje .= ' Use «Inhabilitar» para que deje de aparecer en cotizaciones, entradas, salidas y facturación.';
+            }
+
+            return back()->with('error', $mensaje);
         }
 
         // Borrado físico SOLO si no hay trazabilidad.
@@ -520,36 +562,6 @@ class ProductoController extends Controller
 
         return redirect()->route('productos.index')
             ->with('success', 'Producto eliminado exitosamente');
-    }
-
-    private function productoTieneRelacionesParaAuditoria(int $productoId): bool
-    {
-        // Inventario (entradas/salidas)
-        if (DB::table('inventario_movimientos')->where('producto_id', $productoId)->exists()) return true;
-
-        // Ventas / facturación / documentos
-        if (DB::table('facturas_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) return true;
-        if (DB::table('notas_credito_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) return true;
-        if (DB::table('devolucion_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) return true;
-
-        // Compras
-        if (DB::table('facturas_compra_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) return true;
-        if (DB::table('ordenes_compra_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) return true;
-        if (DB::table('cotizaciones_compra_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) return true;
-
-        // Cotizaciones / remisiones (ventas)
-        if (DB::table('cotizaciones_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) return true;
-        // Nota: en este ERP algunas instalaciones guardan el producto en `remisiones_detalle` y otras en `remisiones`.
-        if (Schema::hasTable('remisiones_detalle') && DB::table('remisiones_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) return true;
-        if (DB::table('remisiones')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) return true;
-
-        // Listas de precios
-        if (DB::table('listas_precios_detalle')->where('producto_id', $productoId)->exists()) return true;
-
-        // Relaciones catálogo proveedor (no auditoría, pero evita huérfanos y duplicidad)
-        if (DB::table('producto_proveedores')->where('producto_id', $productoId)->exists()) return true;
-
-        return false;
     }
 
     private function procesarImagenesEnCreacion(Request $request, Producto $producto): void

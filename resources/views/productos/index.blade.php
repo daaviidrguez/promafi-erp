@@ -202,10 +202,10 @@ $dirAsc = ($dir ?? 'asc') === 'asc';
                     </select>
                 </th>
                 <th class="td-center">
-                    <select name="f_activo" class="form-control input-col-filter">
-                        <option value="">Todos</option>
-                        <option value="1" {{ ($fActivo ?? '') === '1' ? 'selected' : '' }}>Solo activos</option>
-                        <option value="0" {{ ($fActivo ?? '') === '0' ? 'selected' : '' }}>Solo inactivos</option>
+                    <select name="f_activo" class="form-control input-col-filter" title="Por defecto se listan solo activos">
+                        <option value="1" {{ ($fActivo ?? '1') === '1' ? 'selected' : '' }}>Solo activos</option>
+                        <option value="0" {{ ($fActivo ?? '') === '0' ? 'selected' : '' }}>Solo inhabilitados</option>
+                        <option value="" {{ ($fActivo ?? '') === '' ? 'selected' : '' }}>Todos</option>
                     </select>
                 </th>
                 <th class="td-actions"></th>
@@ -268,7 +268,7 @@ $dirAsc = ($dir ?? 'asc') === 'asc';
                     @if($producto->activo)
                         <span class="badge badge-success">✓ Activo</span>
                     @else
-                        <span class="badge badge-danger">✗ Inactivo</span>
+                        <span class="badge badge-danger">✗ Inhabilitado</span>
                     @endif
                 </td>
                 <td class="td-actions">

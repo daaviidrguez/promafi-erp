@@ -411,6 +411,9 @@ class FacturaController extends Controller
             // Crear detalles e impuestos por línea (datos fiscales del producto)
             foreach ($validated['productos'] as $index => $prod) {
                 $producto = isset($prod['producto_id']) ? Producto::find($prod['producto_id']) : null;
+                if ($producto && ! $producto->puedeUsarseEnOperaciones()) {
+                    throw new \InvalidArgumentException($producto->mensajeNoOperable());
+                }
                 $objetoImpuesto = $producto ? ($producto->objeto_impuesto ?? '02') : '02';
                 $baseImpuesto = $prod['cantidad'] * $prod['valor_unitario'] - ($prod['descuento'] ?? 0);
 
@@ -854,6 +857,13 @@ class FacturaController extends Controller
                 'tipo_relacion' => $relacionCfdi['tipo_relacion'],
             ]);
 
+            // Permite conservar partidas ya ligadas aunque el producto se haya inhabilitado después.
+            $productoIdsPrevios = $factura->detalles
+                ->pluck('producto_id')
+                ->filter()
+                ->map(fn ($id) => (int) $id)
+                ->all();
+
             // Eliminar detalles e impuestos anteriores
             foreach ($factura->detalles as $d) {
                 $d->impuestos()->delete();
@@ -863,6 +873,12 @@ class FacturaController extends Controller
             // Crear nuevos detalles e impuestos
             foreach ($validated['productos'] as $index => $prod) {
                 $producto = isset($prod['producto_id']) ? Producto::find($prod['producto_id']) : null;
+                if ($producto
+                    && ! $producto->puedeUsarseEnOperaciones()
+                    && ! in_array((int) $producto->id, $productoIdsPrevios, true)
+                ) {
+                    throw new \InvalidArgumentException($producto->mensajeNoOperable());
+                }
                 $objetoImpuesto = $producto ? ($producto->objeto_impuesto ?? '02') : '02';
                 $baseImpuesto = $prod['cantidad'] * $prod['valor_unitario'] - ($prod['descuento'] ?? 0);
 

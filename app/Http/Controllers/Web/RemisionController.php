@@ -143,6 +143,9 @@ class RemisionController extends Controller
 
             foreach ($validated['productos'] as $index => $item) {
                 $producto = Producto::findOrFail($item['producto_id']);
+                if (! $producto->puedeUsarseEnOperaciones()) {
+                    throw new \InvalidArgumentException($producto->mensajeNoOperable());
+                }
                 // Snapshot de remisión: unidad e IVA se toman del producto al guardar.
                 // El precio unitario puede ser ajustado por el usuario en la captura.
                 $unidad = $producto->unidad ?? 'PZA';
@@ -227,9 +230,15 @@ class RemisionController extends Controller
             $remision->orden_compra = $validated['orden_compra'] ?? null;
             $remision->save();
 
+            // Permite conservar partidas ya ligadas aunque el producto se haya inhabilitado después.
+            $idsPrevios = $remision->detalles()->pluck('producto_id')->filter()->map(fn ($id) => (int) $id)->all();
+
             $remision->detalles()->delete();
             foreach ($validated['productos'] as $index => $item) {
                 $producto = Producto::findOrFail($item['producto_id']);
+                if (! $producto->puedeUsarseEnOperaciones() && ! in_array((int) $producto->id, $idsPrevios, true)) {
+                    throw new \InvalidArgumentException($producto->mensajeNoOperable());
+                }
                 // Snapshot de remisión: unidad e IVA se toman del producto al guardar.
                 // El precio unitario puede ser ajustado por el usuario en la captura.
                 $unidad = $producto->unidad ?? 'PZA';

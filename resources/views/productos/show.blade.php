@@ -13,6 +13,19 @@ $breadcrumbs = [
 
 @section('content')
 
+@if(!$producto->activo)
+<div class="alert alert-warning" style="margin-bottom: 16px;">
+    <span>⚠️</span>
+    <div>
+        <strong>Producto inhabilitado.</strong>
+        Conserva su historial para trazabilidad y ya no aparece en cotizaciones, entradas, salidas, facturación ni catálogo online.
+        @can('productos.editar')
+            Use «Reactivar» si debe operarse de nuevo.
+        @endcan
+    </div>
+</div>
+@endif
+
 <div class="producto-show-layout responsive-grid">
 
     {{-- Columna izquierda --}}
@@ -343,7 +356,7 @@ $breadcrumbs = [
                         @if($producto->activo)
                             <span class="badge badge-success">✓ Activo</span>
                         @else
-                            <span class="badge badge-danger">✗ Inactivo</span>
+                            <span class="badge badge-danger">✗ Inhabilitado</span>
                         @endif
                     </div>
                 </div>
@@ -366,15 +379,52 @@ $breadcrumbs = [
                 <a href="{{ route('productos.edit', $producto->id) }}"
                    class="btn btn-primary w-full">✏️ Editar Producto</a>
 
-                <a href="{{ route('facturas.create') }}?producto_id={{ $producto->id }}"
-                   class="btn btn-outline w-full">🧾 Crear Factura</a>
+                @can('productos.editar')
+                    @if($producto->activo)
+                        <form method="POST" action="{{ route('productos.estado', $producto->id) }}"
+                              onsubmit="return confirm('¿Inhabilitar este producto?\n\nNo se borrará: conservará su historial y dejará de aparecer en cotizaciones, entradas, salidas y facturación.');">
+                            @csrf
+                            @method('PATCH')
+                            <input type="hidden" name="activo" value="0">
+                            <button type="submit" class="btn btn-outline w-full" style="border-color: var(--color-warning, #d97706); color: var(--color-warning, #d97706);">
+                                🚫 Inhabilitar producto
+                            </button>
+                        </form>
+                    @else
+                        <form method="POST" action="{{ route('productos.estado', $producto->id) }}"
+                              onsubmit="return confirm('¿Reactivar este producto para usarlo de nuevo en operaciones?');">
+                            @csrf
+                            @method('PATCH')
+                            <input type="hidden" name="activo" value="1">
+                            <button type="submit" class="btn btn-outline w-full" style="border-color: var(--color-success, #15803d); color: var(--color-success, #15803d);">
+                                ✓ Reactivar producto
+                            </button>
+                        </form>
+                    @endif
+                @endcan
 
-                <form method="POST" action="{{ route('productos.destroy', $producto->id) }}"
-                      onsubmit="return confirm('¿Eliminar este producto? Esta acción no se puede deshacer.');">
-                    @csrf
-                    @method('DELETE')
-                    <button type="submit" class="btn btn-danger w-full">🗑️ Eliminar Producto</button>
-                </form>
+                @if($producto->activo)
+                    <a href="{{ route('facturas.create') }}?producto_id={{ $producto->id }}"
+                       class="btn btn-outline w-full">🧾 Crear Factura</a>
+                @endif
+
+                @can('productos.eliminar')
+                    @if($puedeEliminarse ?? false)
+                        <form method="POST" action="{{ route('productos.destroy', $producto->id) }}"
+                              onsubmit="return confirm('¿Eliminar este producto? Esta acción no se puede deshacer.');">
+                            @csrf
+                            @method('DELETE')
+                            <button type="submit" class="btn btn-danger w-full">🗑️ Eliminar Producto</button>
+                        </form>
+                    @else
+                        <p class="form-hint" style="margin: 0; font-size: 12px; line-height: 1.45;">
+                            No se puede eliminar: tiene historial o relaciones.
+                            @if($producto->activo)
+                                Use <strong>Inhabilitar</strong> para sacarlo de operaciones nuevas.
+                            @endif
+                        </p>
+                    @endif
+                @endcan
             </div>
         </div>
 

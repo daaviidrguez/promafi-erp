@@ -212,6 +212,7 @@ $breadcrumbs = [
                         </div>
                     </div>
                     <div class="form-group">
+                        <input type="hidden" name="controla_inventario" value="0">
                         <label class="form-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                             <input type="checkbox" name="controla_inventario" value="1"
                                    {{ old('controla_inventario', true) ? 'checked' : '' }}

@@ -18,7 +18,7 @@ $breadcrumbs = [
     </div>
     <div class="card-body">
         <form method="GET" action="{{ route('estado-cuenta.ver') }}"
-              style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: end;">
+              style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start;">
             <div class="form-group">
                 @include('partials.cliente-search-field', [
                     'clienteIdValue' => $clienteId ?? '',

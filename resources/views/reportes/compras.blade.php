@@ -129,12 +129,24 @@ $mesNombre = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio'
         return el ? el.value : '';
     }
 
-    formExport.addEventListener('submit', function () {
-        formExport.querySelector('[name="mes"]').value = val('mes');
-        formExport.querySelector('[name="año"]').value = val('año');
-    });
+    if (window.PromafiExportUi) {
+        PromafiExportUi.bind({
+            form: formExport,
+            modal: 'modalExportCompras',
+            beforeSubmit: function () {
+                formExport.querySelector('[name="mes"]').value = val('mes');
+                formExport.querySelector('[name="año"]').value = val('año');
+            },
+        });
+    } else {
+        formExport.addEventListener('submit', function () {
+            formExport.querySelector('[name="mes"]').value = val('mes');
+            formExport.querySelector('[name="año"]').value = val('año');
+        });
+    }
 })();
 </script>
 @endpush
+
 
 @endsection

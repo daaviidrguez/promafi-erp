@@ -278,15 +278,31 @@ document.addEventListener('DOMContentLoaded', function () {
         return el ? el.value : '';
     }
 
-    formExport.addEventListener('submit', function () {
-        formExport.querySelector('[name="fecha_desde"]').value = val('fecha_desde');
-        formExport.querySelector('[name="fecha_hasta"]').value = val('fecha_hasta');
-        formExport.querySelector('[name="cliente_id"]').value = val('cliente_id');
-        formExport.querySelector('[name="producto_id"]').value = val('producto_id');
-        formExport.querySelector('[name="factura_id"]').value = val('factura_id');
-        formExport.querySelector('[name="modo"]').value = val('modo');
-        formExport.querySelector('[name="complemento_pago_id"]').value = val('complemento_pago_id');
-    });
+    if (window.PromafiExportUi) {
+        PromafiExportUi.bind({
+            form: formExport,
+            modal: 'modalExportUtilidad',
+            beforeSubmit: function () {
+                formExport.querySelector('[name="fecha_desde"]').value = val('fecha_desde');
+                formExport.querySelector('[name="fecha_hasta"]').value = val('fecha_hasta');
+                formExport.querySelector('[name="cliente_id"]').value = val('cliente_id');
+                formExport.querySelector('[name="producto_id"]').value = val('producto_id');
+                formExport.querySelector('[name="factura_id"]').value = val('factura_id');
+                formExport.querySelector('[name="modo"]').value = val('modo');
+                formExport.querySelector('[name="complemento_pago_id"]').value = val('complemento_pago_id');
+            },
+        });
+    } else {
+        formExport.addEventListener('submit', function () {
+            formExport.querySelector('[name="fecha_desde"]').value = val('fecha_desde');
+            formExport.querySelector('[name="fecha_hasta"]').value = val('fecha_hasta');
+            formExport.querySelector('[name="cliente_id"]').value = val('cliente_id');
+            formExport.querySelector('[name="producto_id"]').value = val('producto_id');
+            formExport.querySelector('[name="factura_id"]').value = val('factura_id');
+            formExport.querySelector('[name="modo"]').value = val('modo');
+            formExport.querySelector('[name="complemento_pago_id"]').value = val('complemento_pago_id');
+        });
+    }
 })();
 </script>
 @endpush

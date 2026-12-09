@@ -89,6 +89,74 @@
         }, 4500);
     }
 
+    /** Toast/alert runtime (p. ej. tras iniciar una descarga sin recargar la página). */
+    window.PromafiFlash = (function () {
+        let dismissTimer = null;
+
+        function iconFor(type) {
+            if (type === 'success') return '✓';
+            if (type === 'error') return '✗';
+            if (type === 'warning') return '⚠';
+            return 'ℹ';
+        }
+
+        function show(message, type) {
+            type = type || 'success';
+            const host = document.querySelector('.content-wrapper');
+            if (!host || !message) return;
+
+            const prev = document.getElementById('promafi-runtime-flash');
+            if (prev) prev.remove();
+            clearTimeout(dismissTimer);
+
+            const el = document.createElement('div');
+            el.id = 'promafi-runtime-flash';
+            el.className = 'alert alert-' + (type === 'error' ? 'danger' : type);
+            el.setAttribute('role', 'status');
+            el.innerHTML = '<span>' + iconFor(type) + '</span> ' + String(message);
+            host.insertBefore(el, host.firstChild);
+
+            dismissTimer = setTimeout(function () {
+                el.style.transition = 'opacity .4s';
+                el.style.opacity = '0';
+                setTimeout(function () { el.remove(); }, 400);
+            }, 4500);
+        }
+
+        return { show: show };
+    })();
+
+    /**
+     * UX de export sync (ERP): al confirmar, cierra el modal y muestra toast.
+     * La descarga sigue por el submit nativo del formulario.
+     */
+    window.PromafiExportUi = {
+        bind: function (opts) {
+            opts = opts || {};
+            const form = typeof opts.form === 'string' ? document.getElementById(opts.form) : opts.form;
+            const modal = typeof opts.modal === 'string' ? document.getElementById(opts.modal) : opts.modal;
+            if (!form) return;
+
+            form.setAttribute('data-no-nav-loader', '');
+            form.addEventListener('submit', function () {
+                if (typeof opts.beforeSubmit === 'function') {
+                    opts.beforeSubmit();
+                }
+                if (modal) modal.classList.remove('show');
+
+                const formatoEl = form.querySelector('[name="formato"]');
+                const formato = formatoEl ? String(formatoEl.value || '').toLowerCase() : '';
+                const label = formato === 'xlsx' ? 'Excel' : (formato === 'pdf' ? 'PDF' : 'archivo');
+                if (window.PromafiFlash) {
+                    window.PromafiFlash.show('La descarga de ' + label + ' comenzó.');
+                }
+                if (window.PromafiNavLoader && typeof window.PromafiNavLoader.hide === 'function') {
+                    window.PromafiNavLoader.hide();
+                }
+            });
+        },
+    };
+
     function toggleSidebar() {
         document.body.classList.toggle('sidebar-collapsed');
         const icon = document.getElementById('toggleIcon');
@@ -290,7 +358,7 @@
 
         function isDownloadLikeUrl(url) {
             const path = url.pathname.toLowerCase();
-            if (path.includes('/descargar') || path.includes('/download')) {
+            if (path.includes('/descargar') || path.includes('/download') || path.includes('/export')) {
                 return true;
             }
             if (/(?:^|[?&])descargar=/.test(url.search)) {
@@ -330,6 +398,13 @@
             if (form.classList.contains('form-timbrar-protegido')) return true;
             const target = (form.getAttribute('target') || '').toLowerCase();
             if (target === '_blank') return true;
+            try {
+                const action = form.getAttribute('action') || window.location.href;
+                const url = new URL(action, window.location.href);
+                if (isDownloadLikeUrl(url)) return true;
+            } catch (err) {
+                // ignore
+            }
             return false;
         }
 

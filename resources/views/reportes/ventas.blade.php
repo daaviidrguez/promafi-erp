@@ -161,14 +161,28 @@ document.addEventListener('DOMContentLoaded', function () {
         return el ? el.value : '';
     }
 
-    formExport.addEventListener('submit', function () {
-        formExport.querySelector('[name="mes"]').value = val('mes');
-        formExport.querySelector('[name="año"]').value = val('año');
-        formExport.querySelector('[name="cliente_id"]').value = val('cliente_id');
-        formExport.querySelector('[name="usuario_id"]').value = val('usuario_id');
-    });
+    if (window.PromafiExportUi) {
+        PromafiExportUi.bind({
+            form: formExport,
+            modal: 'modalExportVentas',
+            beforeSubmit: function () {
+                formExport.querySelector('[name="mes"]').value = val('mes');
+                formExport.querySelector('[name="año"]').value = val('año');
+                formExport.querySelector('[name="cliente_id"]').value = val('cliente_id');
+                formExport.querySelector('[name="usuario_id"]').value = val('usuario_id');
+            },
+        });
+    } else {
+        formExport.addEventListener('submit', function () {
+            formExport.querySelector('[name="mes"]').value = val('mes');
+            formExport.querySelector('[name="año"]').value = val('año');
+            formExport.querySelector('[name="cliente_id"]').value = val('cliente_id');
+            formExport.querySelector('[name="usuario_id"]').value = val('usuario_id');
+        });
+    }
 })();
 </script>
 @endpush
+
 
 @endsection

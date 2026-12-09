@@ -194,3 +194,15 @@ $breadcrumbs = [
 </div>
 
 @endsection
+
+@push('scripts')
+<script>
+(function () {
+    if (!window.PromafiExportUi) return;
+    PromafiExportUi.bind({
+        form: 'formExportEstadoCuenta',
+        modal: 'modalExportEstadoCuenta',
+    });
+})();
+</script>
+@endpush

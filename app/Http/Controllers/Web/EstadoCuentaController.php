@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Web;
 
+use App\Exports\EstadoCuentaExport;
 use App\Http\Controllers\Controller;
 use App\Models\Cliente;
 use App\Models\Empresa;
@@ -10,6 +11,7 @@ use App\Services\PDFService;
 use Dompdf\Dompdf;
 use Dompdf\Options;
 use Illuminate\Http\Request;
+use Maatwebsite\Excel\Facades\Excel;
 
 class EstadoCuentaController extends Controller
 {
@@ -71,7 +73,7 @@ class EstadoCuentaController extends Controller
     }
 
     /**
-     * Descargar estado de cuenta en PDF.
+     * Ver estado de cuenta en PDF (inline en el navegador).
      */
     public function pdf(Request $request)
     {
@@ -84,14 +86,99 @@ class EstadoCuentaController extends Controller
 
         $cliente = Cliente::findOrFail($request->cliente_id);
         $soloCobranza = ($request->get('tipo_reporte') === 'reporte_cobranza');
+        $datos = $this->cargarDatosReporte($cliente, $request, $soloCobranza);
+        $nombreArchivo = $this->nombreArchivoBase($cliente, $soloCobranza).'.pdf';
 
-        $datos = $this->estadoCuentaService->movimientosCliente(
+        return response($this->generarPdfBinario($datos, $soloCobranza, $request), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'inline; filename="'.$nombreArchivo.'"',
+        ]);
+    }
+
+    /**
+     * Exportar estado de cuenta / cobranza (PDF descarga o Excel).
+     */
+    public function export(Request $request)
+    {
+        $validated = $request->validate([
+            'formato' => 'required|in:pdf,xlsx',
+            'cliente_id' => 'required|exists:clientes,id',
+            'fecha_desde' => 'nullable|date',
+            'fecha_hasta' => 'nullable|date|after_or_equal:fecha_desde',
+            'tipo_reporte' => 'nullable|in:estado_cuenta,reporte_cobranza',
+        ]);
+
+        $cliente = Cliente::findOrFail($validated['cliente_id']);
+        $soloCobranza = (($validated['tipo_reporte'] ?? 'estado_cuenta') === 'reporte_cobranza');
+        $datos = $this->cargarDatosReporte($cliente, $request, $soloCobranza);
+        $slug = $this->nombreArchivoBase($cliente, $soloCobranza);
+
+        if ($validated['formato'] === 'xlsx') {
+            $lineas = collect($datos['movimientos'])->map(function (array $m) {
+                $descripcion = (string) ($m['descripcion'] ?? $m['referencia'] ?? '');
+                $referencia = (string) ($m['referencia'] ?? '');
+                if ($descripcion === $referencia) {
+                    $descripcion = '';
+                }
+
+                return [
+                    'fecha' => $m['fecha']->format('d/m/Y'),
+                    'tipo' => (string) ($m['tipo'] ?? ''),
+                    'referencia' => $referencia,
+                    'descripcion' => $descripcion,
+                    'cargo' => (float) ($m['cargo'] ?? 0),
+                    'abono' => (float) ($m['abono'] ?? 0),
+                    'saldo' => (float) ($m['saldo'] ?? 0),
+                ];
+            })->all();
+
+            return Excel::download(
+                new EstadoCuentaExport(
+                    $lineas,
+                    (float) $datos['total_cargos'],
+                    (float) $datos['total_abonos'],
+                    (float) $datos['saldo_final'],
+                    (string) $cliente->nombre,
+                    $soloCobranza,
+                ),
+                $slug.'.xlsx'
+            );
+        }
+
+        $nombreArchivo = $slug.'.pdf';
+
+        return response($this->generarPdfBinario($datos, $soloCobranza, $request), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'.$nombreArchivo.'"',
+        ]);
+    }
+
+    /**
+     * @return array{movimientos: array, total_cargos: float, total_abonos: float, saldo_final: float, cliente: Cliente}
+     */
+    private function cargarDatosReporte(Cliente $cliente, Request $request, bool $soloCobranza): array
+    {
+        return $this->estadoCuentaService->movimientosCliente(
             $cliente,
             $request->get('fecha_desde'),
             $request->get('fecha_hasta'),
             $soloCobranza
         );
+    }
 
+    private function nombreArchivoBase(Cliente $cliente, bool $soloCobranza): string
+    {
+        $prefijo = $soloCobranza ? 'ReporteCobranza' : 'EstadoCuenta';
+        $nombre = preg_replace('/[^a-zA-Z0-9_-]/', '_', (string) $cliente->nombre);
+
+        return $prefijo.'_'.$nombre.'_'.now()->format('Y-m-d');
+    }
+
+    /**
+     * @param  array{movimientos: array, total_cargos: float, total_abonos: float, saldo_final: float, cliente: Cliente}  $datos
+     */
+    private function generarPdfBinario(array $datos, bool $soloCobranza, Request $request): string
+    {
         $empresa = Empresa::principal();
 
         $html = view('pdf.estado-cuenta', [
@@ -106,7 +193,7 @@ class EstadoCuentaController extends Controller
             'es_reporte_cobranza' => $soloCobranza,
         ])->render();
 
-        $options = new Options();
+        $options = new Options;
         $options->set('isRemoteEnabled', true);
         $options->set('isHtml5ParserEnabled', true);
         $dompdf = new Dompdf($options);
@@ -114,11 +201,6 @@ class EstadoCuentaController extends Controller
         $dompdf->setPaper('letter', 'portrait');
         $dompdf->render();
 
-        $nombreArchivo = 'EstadoCuenta_' . preg_replace('/[^a-zA-Z0-9_-]/', '_', $cliente->nombre) . '_' . now()->format('Y-m-d') . '.pdf';
-        return response()->streamDownload(function () use ($dompdf) {
-            echo $dompdf->output();
-        }, $nombreArchivo, [
-            'Content-Type' => 'application/pdf',
-        ]);
+        return $dompdf->output();
     }
 }

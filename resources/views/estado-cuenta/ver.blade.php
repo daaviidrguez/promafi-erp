@@ -16,9 +16,10 @@ $breadcrumbs = [
 <div class="card">
     <div class="card-header">
         <div class="card-title">Datos del cliente</div>
-        <div style="display: flex; gap: 8px;">
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
             <a href="{{ route('clientes.show', $cliente->id) }}" class="btn btn-light btn-sm">Ver cliente</a>
-            <a href="{{ route('estado-cuenta.pdf') . '?' . http_build_query(request()->query()) }}" class="btn btn-primary btn-sm" target="_blank">📄 Descargar PDF</a>
+            <a href="{{ route('estado-cuenta.pdf') . '?' . http_build_query(request()->query()) }}" class="btn btn-primary btn-sm" target="_blank" rel="noopener">📄 Ver PDF</a>
+            <button type="button" class="btn btn-light btn-sm" onclick="document.getElementById('modalExportEstadoCuenta').classList.add('show')">⬇️ Exportar</button>
         </div>
     </div>
     <div class="card-body">
@@ -162,6 +163,34 @@ $breadcrumbs = [
 
 <div style="margin-top: 16px;">
     <a href="{{ route('estado-cuenta.index') }}" class="btn btn-light">← Nuevo reporte</a>
+</div>
+
+<div id="modalExportEstadoCuenta" class="modal">
+    <div class="modal-box" style="max-width: 420px;">
+        <div class="modal-header">
+            <div class="modal-title">Exportar reporte</div>
+            <button type="button" class="modal-close" onclick="document.getElementById('modalExportEstadoCuenta').classList.remove('show')" aria-label="Cerrar">✕</button>
+        </div>
+        <form id="formExportEstadoCuenta" method="GET" action="{{ route('estado-cuenta.export') }}">
+            <input type="hidden" name="cliente_id" value="{{ $cliente->id }}">
+            <input type="hidden" name="fecha_desde" value="{{ $fecha_desde }}">
+            <input type="hidden" name="fecha_hasta" value="{{ $fecha_hasta }}">
+            <input type="hidden" name="tipo_reporte" value="{{ $tipo_reporte }}">
+            <div class="modal-body">
+                <div class="form-group" style="margin-bottom: 0;">
+                    <label class="form-label">Formato</label>
+                    <select name="formato" id="exportEstadoCuentaFormato" class="form-control" required>
+                        <option value="pdf">PDF</option>
+                        <option value="xlsx">Excel</option>
+                    </select>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-light" onclick="document.getElementById('modalExportEstadoCuenta').classList.remove('show')">Cancelar</button>
+                <button type="submit" class="btn btn-primary">Descargar</button>
+            </div>
+        </form>
+    </div>
 </div>
 
 @endsection

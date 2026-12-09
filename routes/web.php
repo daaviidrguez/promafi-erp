@@ -401,6 +401,7 @@ Route::middleware(['auth', 'route.permission'])->group(function () {
     Route::get('/estado-cuenta', [EstadoCuentaController::class, 'index'])->name('estado-cuenta.index');
     Route::get('/estado-cuenta/ver', [EstadoCuentaController::class, 'ver'])->name('estado-cuenta.ver');
     Route::get('/estado-cuenta/pdf', [EstadoCuentaController::class, 'pdf'])->name('estado-cuenta.pdf');
+    Route::get('/estado-cuenta/export', [EstadoCuentaController::class, 'export'])->name('estado-cuenta.export');
 
     // ───── COMPLEMENTOS DE PAGO ───── ✅
     // IMPORTANTE: Rutas específicas ANTES de rutas con parámetros

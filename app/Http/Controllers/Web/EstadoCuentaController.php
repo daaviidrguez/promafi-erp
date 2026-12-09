@@ -8,6 +8,7 @@ use App\Models\Cliente;
 use App\Models\Empresa;
 use App\Services\EstadoCuentaService;
 use App\Services\PDFService;
+use Carbon\Carbon;
 use Dompdf\Dompdf;
 use Dompdf\Options;
 use Illuminate\Http\Request;
@@ -114,32 +115,57 @@ class EstadoCuentaController extends Controller
         $slug = $this->nombreArchivoBase($cliente, $soloCobranza);
 
         if ($validated['formato'] === 'xlsx') {
-            $lineas = collect($datos['movimientos'])->map(function (array $m) {
+            $fechaDesde = $request->get('fecha_desde');
+            $fechaHasta = $request->get('fecha_hasta');
+            $saldoInicial = $this->saldoInicialPeriodo($cliente, $fechaDesde, $soloCobranza);
+            $ajusteSaldo = $saldoInicial ?? 0.0;
+
+            $lineas = collect($datos['movimientos'])->map(function (array $m) use ($ajusteSaldo) {
                 $descripcion = (string) ($m['descripcion'] ?? $m['referencia'] ?? '');
                 $referencia = (string) ($m['referencia'] ?? '');
                 if ($descripcion === $referencia) {
                     $descripcion = '';
                 }
 
+                $vencimiento = $m['fecha_vencimiento'] ?? null;
+
                 return [
                     'fecha' => $m['fecha']->format('d/m/Y'),
                     'tipo' => (string) ($m['tipo'] ?? ''),
                     'referencia' => $referencia,
                     'descripcion' => $descripcion,
+                    'fecha_vencimiento' => $vencimiento ? $vencimiento->format('d/m/Y') : '',
                     'cargo' => (float) ($m['cargo'] ?? 0),
                     'abono' => (float) ($m['abono'] ?? 0),
-                    'saldo' => (float) ($m['saldo'] ?? 0),
+                    'saldo' => round((float) ($m['saldo'] ?? 0) + $ajusteSaldo, 2),
                 ];
             })->all();
+
+            $empresa = Empresa::principal();
+            $limite = (float) ($cliente->limite_credito ?? 0);
+            $saldoCoherente = (float) ($cliente->saldo_actual_coherente ?? 0);
 
             return Excel::download(
                 new EstadoCuentaExport(
                     $lineas,
                     (float) $datos['total_cargos'],
                     (float) $datos['total_abonos'],
-                    (float) $datos['saldo_final'],
-                    (string) $cliente->nombre,
+                    round($ajusteSaldo + (float) $datos['saldo_final'], 2),
+                    [
+                        'nombre' => (string) $cliente->nombre,
+                        'rfc' => (string) ($cliente->rfc ?? ''),
+                        'dias_credito' => (int) ($cliente->dias_credito ?? 0),
+                        'limite_credito' => $limite,
+                        'credito_disponible' => max(0, $limite - $saldoCoherente),
+                    ],
+                    [
+                        'nombre' => (string) ($empresa?->nombre_comercial ?: $empresa?->razon_social ?: 'Sistema'),
+                        'rfc' => (string) ($empresa?->rfc ?? ''),
+                    ],
                     $soloCobranza,
+                    $this->textoPeriodo($fechaDesde, $fechaHasta),
+                    $saldoInicial,
+                    now()->format('d/m/Y H:i'),
                 ),
                 $slug.'.xlsx'
             );
@@ -172,6 +198,41 @@ class EstadoCuentaController extends Controller
         $nombre = preg_replace('/[^a-zA-Z0-9_-]/', '_', (string) $cliente->nombre);
 
         return $prefijo.'_'.$nombre.'_'.now()->format('Y-m-d');
+    }
+
+    /**
+     * Saldo acumulado hasta el día anterior al inicio del período (si hay fecha_desde).
+     */
+    private function saldoInicialPeriodo(Cliente $cliente, ?string $fechaDesde, bool $soloCobranza): ?float
+    {
+        if (! $fechaDesde) {
+            return null;
+        }
+
+        $diaAntes = Carbon::parse($fechaDesde)->subDay()->format('Y-m-d');
+        $previos = $this->estadoCuentaService->movimientosCliente(
+            $cliente,
+            null,
+            $diaAntes,
+            $soloCobranza
+        );
+
+        return round((float) $previos['saldo_final'], 2);
+    }
+
+    private function textoPeriodo(?string $fechaDesde, ?string $fechaHasta): string
+    {
+        if ($fechaDesde && $fechaHasta) {
+            return Carbon::parse($fechaDesde)->format('d/m/Y').' – '.Carbon::parse($fechaHasta)->format('d/m/Y');
+        }
+        if ($fechaDesde) {
+            return 'Desde '.Carbon::parse($fechaDesde)->format('d/m/Y');
+        }
+        if ($fechaHasta) {
+            return 'Hasta '.Carbon::parse($fechaHasta)->format('d/m/Y');
+        }
+
+        return 'Todas las fechas';
     }
 
     /**

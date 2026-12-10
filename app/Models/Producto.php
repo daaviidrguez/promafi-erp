@@ -457,7 +457,9 @@ class Producto extends Model
             && DB::table('remisiones_detalle')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) {
             return true;
         }
-        if (DB::table('remisiones')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) {
+        // Cabecera remisiones: solo en instalaciones legacy con producto_id; este ERP usa remisiones_detalle.
+        if (Schema::hasColumn('remisiones', 'producto_id')
+            && DB::table('remisiones')->where('producto_id', $productoId)->whereNotNull('producto_id')->exists()) {
             return true;
         }
         if (DB::table('listas_precios_detalle')->where('producto_id', $productoId)->exists()) {

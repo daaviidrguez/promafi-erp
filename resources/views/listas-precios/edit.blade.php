@@ -28,8 +28,6 @@ $detallesIniciales = $listaPrecio->detalles->map(fn($d) => [
 
 @section('content')
 
-@if(session('error'))<div class="alert alert-danger">{{ session('error') }}</div>@endif
-
 <form action="{{ route('listas-precios.update', $listaPrecio) }}" method="POST" id="formLista">
 @csrf
 @method('PUT')

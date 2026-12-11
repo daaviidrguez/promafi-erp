@@ -27,16 +27,6 @@
         {{-- ===== CONTENIDO ===== --}}
         <div class="content-wrapper">
 
-            {{-- Flash messages --}}
-            @foreach(['success','error','warning','info'] as $type)
-                @if(session($type))
-                <div class="alert alert-{{ $type }}" id="flash-alert">
-                    <span>{{ $type === 'success' ? '✓' : ($type === 'error' ? '✗' : ($type === 'warning' ? '⚠' : 'ℹ')) }}</span>
-                    {{ session($type) }}
-                </div>
-                @endif
-            @endforeach
-
             {{-- Page Header (título + subtítulo) --}}
             @hasSection('page-title')
             <div class="page-header">
@@ -78,53 +68,136 @@
 
     </div>
 
-    <script>
-    // Auto-cerrar flash
-    const flash = document.getElementById('flash-alert');
-    if (flash) {
-        setTimeout(() => {
-            flash.style.transition = 'opacity .4s';
-            flash.style.opacity = '0';
-            setTimeout(() => flash.remove(), 400);
-        }, 4500);
-    }
+    {{-- Flash session → toast top-right (éxito / error / warning / info) --}}
+    @php
+        $promafiFlashPayload = [];
+        foreach (['success', 'error', 'warning', 'info'] as $flashType) {
+            if (session()->has($flashType) && filled(session($flashType))) {
+                $promafiFlashPayload[] = [
+                    'type' => $flashType,
+                    'message' => (string) session($flashType),
+                ];
+            }
+        }
+    @endphp
+    <div class="promafi-toast-host" id="promafi-toast-host" aria-live="polite" aria-relevant="additions"></div>
 
-    /** Toast/alert runtime (p. ej. tras iniciar una descarga sin recargar la página). */
+    <script>
+    /** Toast flotante top-right (flash de sesión + runtime). */
     window.PromafiFlash = (function () {
-        let dismissTimer = null;
+        const DURATION_MS = 5000;
+        const LEAVE_MS = 280;
+        const timers = new WeakMap();
+
+        function normalizeType(type) {
+            type = String(type || 'success').toLowerCase();
+            if (type === 'error') return 'danger';
+            if (['success', 'danger', 'warning', 'info'].indexOf(type) === -1) return 'info';
+            return type;
+        }
 
         function iconFor(type) {
             if (type === 'success') return '✓';
-            if (type === 'error') return '✗';
+            if (type === 'danger') return '✗';
             if (type === 'warning') return '⚠';
             return 'ℹ';
         }
 
-        function show(message, type) {
-            type = type || 'success';
-            const host = document.querySelector('.content-wrapper');
-            if (!host || !message) return;
-
-            const prev = document.getElementById('promafi-runtime-flash');
-            if (prev) prev.remove();
-            clearTimeout(dismissTimer);
-
-            const el = document.createElement('div');
-            el.id = 'promafi-runtime-flash';
-            el.className = 'alert alert-' + (type === 'error' ? 'danger' : type);
-            el.setAttribute('role', 'status');
-            el.innerHTML = '<span>' + iconFor(type) + '</span> ' + String(message);
-            host.insertBefore(el, host.firstChild);
-
-            dismissTimer = setTimeout(function () {
-                el.style.transition = 'opacity .4s';
-                el.style.opacity = '0';
-                setTimeout(function () { el.remove(); }, 400);
-            }, 4500);
+        function escapeHtml(value) {
+            return String(value == null ? '' : value)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
         }
 
-        return { show: show };
+        function parseMessage(message) {
+            if (message && typeof message === 'object') {
+                return {
+                    title: String(message.title || message.message || '').trim(),
+                    detail: String(message.detail || message.body || '').trim(),
+                };
+            }
+            const raw = String(message == null ? '' : message).trim();
+            if (!raw) return { title: '', detail: '' };
+            const parts = raw.split(/\n+/);
+            if (parts.length < 2) return { title: raw, detail: '' };
+            return {
+                title: parts[0].trim(),
+                detail: parts.slice(1).join('\n').trim(),
+            };
+        }
+
+        function hostEl() {
+            let host = document.getElementById('promafi-toast-host');
+            if (!host) {
+                host = document.createElement('div');
+                host.id = 'promafi-toast-host';
+                host.className = 'promafi-toast-host';
+                host.setAttribute('aria-live', 'polite');
+                document.body.appendChild(host);
+            }
+            return host;
+        }
+
+        function dismiss(el) {
+            if (!el || el.classList.contains('is-leaving')) return;
+            const t = timers.get(el);
+            if (t) clearTimeout(t);
+            el.classList.remove('is-visible');
+            el.classList.add('is-leaving');
+            setTimeout(function () { el.remove(); }, LEAVE_MS);
+        }
+
+        function show(message, type) {
+            const parsed = parseMessage(message);
+            if (!parsed.title && !parsed.detail) return;
+
+            const variant = normalizeType(type);
+            const el = document.createElement('div');
+            el.className = 'promafi-toast promafi-toast--' + variant;
+            el.setAttribute('role', variant === 'danger' ? 'alert' : 'status');
+
+            let html = '<div class="promafi-toast__bar" aria-hidden="true"></div>';
+            html += '<div class="promafi-toast__icon" aria-hidden="true">' + iconFor(variant) + '</div>';
+            html += '<div class="promafi-toast__body">';
+            if (parsed.title) {
+                html += '<p class="promafi-toast__title">' + escapeHtml(parsed.title) + '</p>';
+            }
+            if (parsed.detail) {
+                html += '<p class="promafi-toast__detail">' + escapeHtml(parsed.detail) + '</p>';
+            }
+            html += '</div>';
+            html += '<button type="button" class="promafi-toast__close" aria-label="Cerrar">×</button>';
+            el.innerHTML = html;
+
+            el.querySelector('.promafi-toast__close').addEventListener('click', function () {
+                dismiss(el);
+            });
+
+            hostEl().appendChild(el);
+            requestAnimationFrame(function () {
+                el.classList.add('is-visible');
+            });
+
+            timers.set(el, setTimeout(function () { dismiss(el); }, DURATION_MS));
+            return el;
+        }
+
+        return { show: show, dismiss: dismiss };
     })();
+
+    @if(!empty($promafiFlashPayload))
+    (function () {
+        var flashes = @json($promafiFlashPayload);
+        flashes.forEach(function (item) {
+            if (window.PromafiFlash) {
+                window.PromafiFlash.show(item.message, item.type);
+            }
+        });
+    })();
+    @endif
 
     /**
      * UX de export sync (ERP): al confirmar, cierra el modal y muestra toast.

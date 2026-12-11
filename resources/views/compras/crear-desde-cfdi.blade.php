@@ -49,15 +49,6 @@ $cfdiEaTotales = $desdeEa ? [
 
 @section('content')
 
-@if(session('success'))
-    <div class="alert alert-success mb-3">{{ session('success') }}</div>
-@endif
-@if(session('warning'))
-    <div class="alert alert-warning mb-3">{{ session('warning') }}</div>
-@endif
-@if(session('error'))
-    <div class="alert alert-danger mb-3">{{ session('error') }}</div>
-@endif
 @if(!empty($entradaAnticipada))
 <div class="card mb-3" style="border-left:4px solid {{ $desfaseTotalesEa ? 'var(--color-warning, #b45309)' : 'var(--color-info)' }};">
     <div class="card-body" style="font-size:14px;line-height:1.5;">

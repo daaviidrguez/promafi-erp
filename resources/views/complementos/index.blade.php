@@ -12,16 +12,6 @@ $breadcrumbs = [
 
 @section('content')
 
-@if(session('success'))
-    <div class="alert alert-success"><span>✓</span> {{ session('success') }}</div>
-@endif
-@if(session('error'))
-    <div class="alert alert-danger"><span>✗</span> {{ session('error') }}</div>
-@endif
-@if(session('info'))
-    <div class="alert alert-info"><span>ℹ</span> {{ session('info') }}</div>
-@endif
-
 {{-- Filtros + Acción --}}
 <div class="card">
     <div class="card-body">

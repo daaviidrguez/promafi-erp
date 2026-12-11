@@ -19,11 +19,6 @@ $clientePreComplementoJson = $clientePreComplemento ? [
 
 @section('content')
 
-@if(session('error'))
-    <div class="alert alert-danger">
-        <span>✗</span> {{ session('error') }}
-    </div>
-@endif
 @if($errors->any())
     <div class="alert alert-danger">
         <span>✗</span>

@@ -14,8 +14,6 @@ $breadcrumbs = [
 
 @section('content')
 
-@if(session('error'))<div class="alert alert-danger">{{ session('error') }}</div>@endif
-
 <form action="{{ route('listas-precios.store') }}" method="POST" id="formLista">
 @csrf
 

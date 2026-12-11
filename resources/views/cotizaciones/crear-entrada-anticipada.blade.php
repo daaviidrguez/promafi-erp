@@ -14,13 +14,6 @@ $puedeCrearProducto = auth()->user()?->can('productos.crear');
 
 @section('content')
 
-@if(session('error'))
-<div class="alert alert-error" id="flash-alert">
-    <span>✗</span>
-    <div>{{ session('error') }}</div>
-</div>
-@endif
-
 <div class="card" style="margin-bottom:16px;">
     <div class="card-body" style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;">
         <div id="pasoBadge1" class="badge badge-info" style="font-size:13px;padding:8px 12px;">1. Resolver productos</div>

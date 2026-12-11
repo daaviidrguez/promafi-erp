@@ -14,9 +14,6 @@ $breadcrumbs = [
 
 @section('content')
 
-@if(session('success'))<div class="alert alert-success">{{ session('success') }}</div>@endif
-@if(session('error'))<div class="alert alert-danger">{{ session('error') }}</div>@endif
-
 <div style="display:grid;grid-template-columns:2fr 1fr;gap:20px;">
 
     <div>

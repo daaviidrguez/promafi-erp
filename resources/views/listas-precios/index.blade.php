@@ -13,9 +13,6 @@ $breadcrumbs = [
 
 @section('content')
 
-@if(session('success'))<div class="alert alert-success">{{ session('success') }}</div>@endif
-@if(session('error'))<div class="alert alert-danger">{{ session('error') }}</div>@endif
-
 <div class="card">
     <div class="card-body">
         <form method="GET" action="{{ route('listas-precios.index') }}" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">

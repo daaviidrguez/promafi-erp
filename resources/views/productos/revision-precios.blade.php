@@ -19,13 +19,6 @@ $motivos = [
 
 @section('content')
 
-@if(session('success'))
-<div class="alert alert-success" style="margin-bottom:16px;">{{ session('success') }}</div>
-@endif
-@if(session('error'))
-<div class="alert alert-danger" style="margin-bottom:16px;">{{ session('error') }}</div>
-@endif
-
 <div class="card" style="margin-bottom:16px;">
     <div class="card-body" style="font-size:14px;color:var(--color-gray-600);">
         <strong>Costo unitario del CFDI</strong> vs costo de referencia del producto (promedio o costo).

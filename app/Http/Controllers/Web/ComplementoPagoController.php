@@ -565,12 +565,13 @@ class ComplementoPagoController extends Controller
                 DB::commit();
 
                 return redirect()->route('complementos.show', $complemento->id)
-                    ->with('success', $resultado['message'].' - PDF generado.');
+                    ->with('success', $resultado['message'].' - PDF generado.')
+                    ->with('toast_duration', 'long');
 
             } catch (\Exception $e) {
                 DB::rollBack();
 
-                return back()->with('error', 'Error al timbrar: '.$e->getMessage());
+                return back()->with('error', 'Error al timbrar: '.$e->getMessage())->with('toast_duration', 'long');
             }
         } finally {
             TimbradoConcurrencyGuard::release($lock);
@@ -692,13 +693,14 @@ class ComplementoPagoController extends Controller
 
             DB::commit();
             return redirect()->route('complementos.show', $complemento->id)
-                ->with('success', $this->cancelacionFiscal->mensajePara($complemento->fresh(), $resultado));
+                ->with('success', $this->cancelacionFiscal->mensajePara($complemento->fresh(), $resultado))
+                ->with('toast_duration', 'long');
         } catch (\Exception $e) {
             DB::rollBack();
             $this->cancelacionFiscal->registrarEvento($complemento, 'error', [
                 'message' => $e->getMessage(),
             ]);
-            return back()->with('error', 'Error al cancelar: ' . $e->getMessage());
+            return back()->with('error', 'Error al cancelar: ' . $e->getMessage())->with('toast_duration', 'long');
         }
     }
 
@@ -801,7 +803,7 @@ class ComplementoPagoController extends Controller
             if (! $resultado['success']) {
                 $this->cancelacionFiscal->registrarEvento($complemento, 'error', $resultado);
 
-                return back()->with('error', $resultado['message'] ?: 'No se pudo consultar el estatus.');
+                return back()->with('error', $resultado['message'] ?: 'No se pudo consultar el estatus.')->with('toast_duration', 'long');
             }
 
             $resultado = $this->cancelacionFiscal->persistirResultado($complemento, $resultado, 'consulta');
@@ -811,9 +813,9 @@ class ComplementoPagoController extends Controller
                 $mensaje .= ' Código SAT '.$resultado['codigo_estatus'].': '.EstatusCancelacionCfdi::descripcionCodigo($resultado['codigo_estatus']).'.';
             }
 
-            return back()->with('success', $mensaje);
+            return back()->with('success', $mensaje)->with('toast_duration', 'long');
         } catch (\Throwable $e) {
-            return back()->with('error', 'Error al actualizar estatus: '.$e->getMessage());
+            return back()->with('error', 'Error al actualizar estatus: '.$e->getMessage())->with('toast_duration', 'long');
         } finally {
             optional($lock)->release();
         }

@@ -1055,12 +1055,13 @@ class FacturaController extends Controller
                 DB::commit();
 
                 return redirect()->route('facturas.show', $factura->id)
-                    ->with('success', $resultado['message'].' — El PDF se generará al abrirlo o descargarlo.');
+                    ->with('success', $resultado['message'].' — El PDF se generará al abrirlo o descargarlo.')
+                    ->with('toast_duration', 'long');
 
             } catch (\Exception $e) {
                 DB::rollBack();
 
-                return back()->with('error', 'Error al timbrar: '.$e->getMessage());
+                return back()->with('error', 'Error al timbrar: '.$e->getMessage())->with('toast_duration', 'long');
             }
         } finally {
             TimbradoConcurrencyGuard::release($lock);
@@ -1148,7 +1149,8 @@ class FacturaController extends Controller
             $mensajeExito = $this->cancelacionFiscal->mensajePara($factura->fresh(), $resultado);
 
             return redirect()->route('facturas.show', $factura->id)
-                ->with('success', $mensajeExito);
+                ->with('success', $mensajeExito)
+                ->with('toast_duration', 'long');
 
         } catch (\Exception $e) {
             DB::rollBack();
@@ -1162,7 +1164,7 @@ class FacturaController extends Controller
                 $factura->update(['codigo_estatus_cancelacion' => $this->extraerCodigoErrorCancelacion($msg)]);
             }
 
-            return back()->with('error', 'Error al cancelar: '.$msg);
+            return back()->with('error', 'Error al cancelar: '.$msg)->with('toast_duration', 'long');
         }
     }
 
@@ -1300,7 +1302,7 @@ class FacturaController extends Controller
             if (! $resultado['success']) {
                 $this->cancelacionFiscal->registrarEvento($factura, 'error', $resultado);
 
-                return back()->with('error', $resultado['message'] ?: 'No se pudo consultar el estatus.');
+                return back()->with('error', $resultado['message'] ?: 'No se pudo consultar el estatus.')->with('toast_duration', 'long');
             }
 
             DB::transaction(function () use ($factura, &$resultado) {
@@ -1318,9 +1320,9 @@ class FacturaController extends Controller
                 $mensaje .= ' Ya puede descargar el comprobante en el detalle.';
             }
 
-            return back()->with('success', $mensaje);
+            return back()->with('success', $mensaje)->with('toast_duration', 'long');
         } catch (\Throwable $e) {
-            return back()->with('error', 'Error al actualizar estatus: '.$e->getMessage());
+            return back()->with('error', 'Error al actualizar estatus: '.$e->getMessage())->with('toast_duration', 'long');
         } finally {
             optional($lock)->release();
         }

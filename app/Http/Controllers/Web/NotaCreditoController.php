@@ -655,11 +655,12 @@ class NotaCreditoController extends Controller
                 DB::commit();
 
                 return redirect()->route('notas-credito.show', $notaCredito->id)
-                    ->with('success', ($resultado['message'] ?? 'Nota de crédito timbrada.').' PDF generado.');
+                    ->with('success', ($resultado['message'] ?? 'Nota de crédito timbrada.').' PDF generado.')
+                    ->with('toast_duration', 'long');
             } catch (\Exception $e) {
                 DB::rollBack();
 
-                return back()->with('error', 'Error al timbrar: '.$e->getMessage());
+                return back()->with('error', 'Error al timbrar: '.$e->getMessage())->with('toast_duration', 'long');
             }
         } finally {
             TimbradoConcurrencyGuard::release($lock);

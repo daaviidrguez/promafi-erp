@@ -70,12 +70,14 @@
 
     {{-- Flash session → toast top-right (éxito / error / warning / info) --}}
     @php
+        $promafiFlashDuration = session('toast_duration');
         $promafiFlashPayload = [];
         foreach (['success', 'error', 'warning', 'info'] as $flashType) {
             if (session()->has($flashType) && filled(session($flashType))) {
                 $promafiFlashPayload[] = [
                     'type' => $flashType,
                     'message' => (string) session($flashType),
+                    'duration' => $promafiFlashDuration,
                 ];
             }
         }
@@ -85,8 +87,9 @@
     <script>
     /** Toast flotante top-right (flash de sesión + runtime). */
     window.PromafiFlash = (function () {
-        const DURATION_MS = 5000;
         const LEAVE_MS = 280;
+        const BASE_MS = { success: 4000, info: 6500, warning: 6500, danger: 8000 };
+        const TIER_MS = { short: 3500, normal: 5000, long: 9000 };
         const timers = new WeakMap();
 
         function normalizeType(type) {
@@ -113,20 +116,57 @@
         }
 
         function parseMessage(message) {
-            if (message && typeof message === 'object') {
+            if (message && typeof message === 'object' && !Array.isArray(message)) {
                 return {
                     title: String(message.title || message.message || '').trim(),
                     detail: String(message.detail || message.body || '').trim(),
+                    duration: message.duration != null ? message.duration : message.durationMs,
                 };
             }
             const raw = String(message == null ? '' : message).trim();
-            if (!raw) return { title: '', detail: '' };
+            if (!raw) return { title: '', detail: '', duration: null };
             const parts = raw.split(/\n+/);
-            if (parts.length < 2) return { title: raw, detail: '' };
+            if (parts.length < 2) return { title: raw, detail: '', duration: null };
             return {
                 title: parts[0].trim(),
                 detail: parts.slice(1).join('\n').trim(),
+                duration: null,
             };
+        }
+
+        function isDenseFiscalText(text) {
+            return /SAT|timbr|cancelaci[oó]n|UUID|PAC|CFDI|Facturama|c[oó]digo\s*SAT|acuse|estatus/i.test(text);
+        }
+
+        function resolveDuration(variant, parsed, opts) {
+            opts = opts || {};
+            const explicit = opts.duration != null ? opts.duration
+                : (opts.durationMs != null ? opts.durationMs : parsed.duration);
+
+            if (typeof explicit === 'number' && isFinite(explicit) && explicit > 0) {
+                return Math.min(Math.max(explicit, 2000), 15000);
+            }
+            if (typeof explicit === 'string') {
+                const tier = explicit.toLowerCase();
+                if (TIER_MS[tier]) return TIER_MS[tier];
+                const asNum = parseInt(explicit, 10);
+                if (!isNaN(asNum) && asNum > 0) {
+                    return Math.min(Math.max(asNum, 2000), 15000);
+                }
+            }
+
+            let ms = BASE_MS[variant] || BASE_MS.success;
+            const text = ((parsed.title || '') + ' ' + (parsed.detail || '')).trim();
+            const len = text.length;
+            const dense = isDenseFiscalText(text);
+
+            if (len >= 140 || (dense && len >= 60)) {
+                ms = Math.max(ms, 9000);
+            } else if (len >= 80 || dense || parsed.detail) {
+                ms = Math.max(ms, 7000);
+            }
+
+            return ms;
         }
 
         function hostEl() {
@@ -150,11 +190,22 @@
             setTimeout(function () { el.remove(); }, LEAVE_MS);
         }
 
-        function show(message, type) {
+        /**
+         * @param {string|object} message
+         * @param {string} [type]
+         * @param {object|string|number} [opts] duration: 'short'|'normal'|'long'|ms
+         */
+        function show(message, type, opts) {
+            if (typeof opts === 'string' || typeof opts === 'number') {
+                opts = { duration: opts };
+            }
+            opts = opts || {};
+
             const parsed = parseMessage(message);
             if (!parsed.title && !parsed.detail) return;
 
-            const variant = normalizeType(type);
+            const variant = normalizeType(type || (message && message.type) || 'success');
+            const durationMs = resolveDuration(variant, parsed, opts);
             const el = document.createElement('div');
             el.className = 'promafi-toast promafi-toast--' + variant;
             el.setAttribute('role', variant === 'danger' ? 'alert' : 'status');
@@ -181,7 +232,7 @@
                 el.classList.add('is-visible');
             });
 
-            timers.set(el, setTimeout(function () { dismiss(el); }, DURATION_MS));
+            timers.set(el, setTimeout(function () { dismiss(el); }, durationMs));
             return el;
         }
 
@@ -193,7 +244,7 @@
         var flashes = @json($promafiFlashPayload);
         flashes.forEach(function (item) {
             if (window.PromafiFlash) {
-                window.PromafiFlash.show(item.message, item.type);
+                window.PromafiFlash.show(item.message, item.type, { duration: item.duration });
             }
         });
     })();
